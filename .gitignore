@@ -23,3 +23,5 @@ wandb/
 # scripts/vw/vw_data.py regenerates these (tok4096.json, train.bin, val.bin, meta.json)
 data/vw/
 CLAUDE.md
+# personal AI-assistant instructions (collaborate.md -> AI coding assistants); each teammate keeps their own
+agent.md
