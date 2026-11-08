@@ -6,6 +6,7 @@ holds everything for that study: the run definitions, the SGE launcher, and the 
 
 | Hypothesis | Experiment | Analysis |
 |---|---|---|
+| (pilot) how much does the seed alone move the circuit? | Adam x 10 seeds + a same-seed rerun, IOI / GPT-2 | `seed_variance.py` |
 | **H1**: on nodes, small SGD and Adam circuits overlap as much as two seeds of one optimizer | 3 arms (SGD, Adam ε=1e-8, Adam ε=1e-2) x 5 seeds x 6 MIB cells | `overlap.py h1` |
 | **H2** (stretch): on neurons, raising Adam's ε from 1e-8 to 1e-2 increases its overlap with SGD | the same 3 arms on Llama-3.1-8B MLP neurons, addition task | `overlap.py h2`, `regime.py` |
 | **H3** (extension): Muon's selected heads depend on an arbitrary within-layer head order | Muon x 5 seeds x 7 relabellings, IOI / GPT-2 | `overlap.py h3` |
@@ -17,42 +18,60 @@ holds everything for that study: the run definitions, the SGE launcher, and the 
 | `src/matryoshka_attribution/muon.py` | `BlockMuon`: Muon on the layers x heads block, SGD on everything else; `make_relabel_perm` for the H3 relabellings |
 | `src/matryoshka_attribution/trainer.py` | `optimizer="muon"` and an `on_opt_step` hook. Existing calls behave exactly as before |
 | `scripts/mib/eval_mib.py` | `--optimizer muon`, `--muon-*`, and `--snapshot-every N`, which saves scores, gradients and Adam's √v̂ every N steps. All of them are off by default |
-| `scripts/optim/configs.py` | **The one place the study is defined**: cells, seeds, arms, LR grids, tuned LRs, paths, GPU requests |
+| `scripts/optim/configs.py` | **The one place the study is defined**: cells, seeds, arms, LR grids, tuned LRs, paths, GPU type, packing |
 | `scripts/optim/make_manifest.py` | Writes one job list per (phase, model) and prints the `qsub` lines. `--status` shows progress |
-| `scripts/optim/launch/array.qsub` | SGE array runner: task *i* runs line *i*, and skips it if its output exists |
+| `scripts/optim/launch/array.qsub` | SGE array runner: each task runs several manifest lines on one GPU, skips lines whose output exists, and logs GPU use |
 | `scripts/optim/summarize.py` | CPR, Compactness, faithfulness at 1/2/5%; `--pick-lr` |
+| `scripts/optim/seed_variance.py` | The pilot: overlap across seeds, per-component selection frequency, training trajectory |
 | `scripts/optim/overlap.py` | Jaccard overlap, within- vs cross-optimizer gap, bootstrap CIs, equivalence decision |
 | `scripts/optim/regime.py` | Adam's √v̂/ε regime, and how fast each circuit settles |
 | `tests/test_optim.py` | CPU tests for all of the above (`uv run python -m pytest tests`) |
 
-Run directories are keyed by arm, lr and seed, not by phase. The LR phase's seed-42 run at the
-chosen lr is therefore also the seed-42 run of `main`.
+Run directories are keyed by arm, lr and seed, not by phase. The pilot's seeds 42–46 and the LR
+phase's seed-42 runs at the chosen lr therefore double as runs of `main`.
 
 ```
-results/optim/                     (gitignored; $MATTR_OPTIM_RESULTS overrides the location)
+results/optim/       results is a symlink into the team directory (collaborate.md), so both clones share it
   node/<arm>_lr<lr>/s<seed>/       eval_mib outputs + <task>_<model>_snapshots.pt
   muon/lr<lr>_<none|shared0|layer1..5>/s<seed>/
   neuron/<arm>_lr<lr>/s<seed>/     eval_sva outputs (H2)
   baselines/{circuits,eval}/       MIB-fork I x G and IG
   smoke/  manifests/  analysis/    analysis/ holds every CSV the scripts write
+logs/optim/          also a symlink: SGE task logs, <manifest>/line<NNN>.log per run, GPU samples
 ```
 
-## Decisions to confirm before Phase 3
+## Cluster: one GPU type, several runs per GPU
+
+- **Every job runs on an L40S** (`configs.GPU_TYPE`), so runs never differ by hardware. On
+  2026-11-07 it was the largest pool this project can reach: about 110 cards across the shared
+  nodes and the 12-hour `*-pub` queues, 48 GB each, which is enough for every model here. Don't
+  use V100s, even though `academic-gpu` offers them: the `lm` environment's torch is built for
+  CUDA 13, which dropped that architecture.
+- **Packing.** A GPT-2 node run trains at batch size 1, so one process leaves the GPU mostly
+  idle. Each SGE array task therefore runs `pack` manifest lines, `par` at a time, on its one GPU,
+  and starts the next line as soon as one finishes (`configs.PACKING`: 8 at a time for GPT-2,
+  4 for Qwen, 2 for Gemma, 1 for Llama). Each run gets one CPU core. Every task logs
+  `nvidia-smi` samples to `logs/optim/<manifest>/task<i>.gpu.csv`, and its log ends with the
+  mean utilisation and peak memory. Use the pilot's numbers to tune `pack`, `par` and `h_rt`.
+- One failing run does not stop the others in its task. Resubmitting the same array reruns only
+  the lines whose output is missing.
+
+## Decisions to confirm before Phase 4
 
 These are the defaults in `configs.py` and `overlap.py`. Agree on them, or change them, before
-looking at the main results.
+looking at the main results. The pilot (Phase 2) is what they should be calibrated on.
 
 | Decision | Default | Why |
 |---|---|---|
 | Cells | IOI x {GPT-2, Qwen2.5-0.5B, Gemma-2-2B}, MCQA x {Qwen, Gemma}, ARC-Easy x Gemma | proposal; the MIB node cells without Llama |
 | Training recipe | paper headline: soft top-k, uniform k, 500 steps, `--include-input`, train → validation | proposal step (1) |
-| Seeds | 42–46 | A seed changes data order and k draws; the scores always start at zero |
+| Seeds | 42–46 (the pilot uses 42–51) | A seed changes data order and k draws; the scores always start at zero |
 | Learning rate | per arm, the grid value with the best mean **validation CPR** over the 6 cells (seed 42). Starting values are the paper's (SGD 3.0, Adam 0.05) | one lr per optimizer, as in the paper |
 | Circuit sizes | 1, 2, 5, 10, 20% of nodes, using MIB's rule `int(pct × n_scored)` | see the table below |
 | Input node | **excluded** from compared circuits (`--include-input` keeps it) | it is in nearly every circuit, and GPT-2's 1% circuit is the input node alone |
 | Cross-optimizer pairs | **different seeds only** | same-seed runs share data and k draws, which would favour cross pairs. Paired results are reported separately |
 | Performance gate | both arms' mean validation faithfulness ≥ 0.5, and differing by ≤ 0.1 at that size | proposal: compare only comparably performing circuits |
-| Equivalence | 90% bootstrap CI of the gap inside ±0.1 Jaccard (TOST, α = 0.05); 10k resamples over runs | proposal's "CI within a margin" |
+| Equivalence | 90% bootstrap CI of the gap inside ±0.1 Jaccard (TOST, α = 0.05); 10k resamples over runs. Set the margin from the pilot's seed-to-seed spread, before running SGD | proposal's "CI within a margin" |
 
 Circuit sizes in nodes, input included (MIB counts it). The compared circuit is one node smaller
 when the input is dropped:
@@ -68,55 +87,78 @@ pooled rows, and treat 5–20% as the main sizes.
 
 ## Phases
 
-Run everything from the repo root. Each phase is the same three steps: generate the manifest,
-submit the `qsub` lines it prints, then check progress.
+Run everything from the repo root, in a shell that has sourced the team environment
+(`source /projectnb/cs599b1/projects/mattr-optim/env.sh`). Each phase is the same three steps:
 
 ```bash
 uv run python scripts/optim/make_manifest.py <phase>           # writes manifests, prints qsub lines
-mkdir -p logs/optim && <paste the qsub lines>
+<paste the qsub lines>
 uv run python scripts/optim/make_manifest.py <phase> --status  # done / total
 qstat -u $USER                                                 # SGE queue
 ```
 
-Resubmitting the same manifest reruns only the lines whose output is missing.
-
 ### Phase 0: one-time setup (each of us)
 
-1. Follow `collaborate.md` → "Setup on SCC" (uv, caches on projectnb, `bash scripts/setup.sh`).
-2. Hugging Face: request access to `google/gemma-2-2b` (needed for H1) and
-   `meta-llama/Llama-3.1-8B` (H2 only), then `export HF_TOKEN=...` in `~/.bashrc`.
-3. Sync both environments **on a login node**, so that array tasks never run `uv sync` at the
-   same time:
+1. Follow `collaborate.md` → "Setup on SCC": source `env.sh`, link `results` and `logs` into
+   the team directory, then run `bash scripts/setup.sh`.
+2. Sync both environments **on a login node**, so that array tasks never run `uv sync` at the
+   same time (they run with `--no-sync`):
    ```bash
    uv sync
    UV_PROJECT_ENVIRONMENT=.venv-tl2 uv sync --no-default-groups --group tl2
    uv run python -m pytest tests
    ```
+3. Hugging Face: gemma-2-2b and gpt2 are already in the team cache, and Qwen is not gated. H2
+   needs access to `meta-llama/Llama-3.1-8B` and a token. Keep the token in your own files;
+   never put it in the team directory.
 4. H2 only: `git clone https://github.com/goodfire-ai/arithmetic-wild deps/arithmetic-wild`.
-5. **Shared results.** Our student directories are not readable by each other. Use one
-   directory under the course's shared space and point both checkouts at it:
-   ```bash
-   mkdir -p /projectnb/cs599b1/projects/mattr-optim/optim     # once, by one of us
-   ln -s /projectnb/cs599b1/projects/mattr-optim/optim results/optim   # in each checkout
-   ```
 
-### Phase 1: smoke (8 jobs)
+### Phase 1: smoke (8 runs)
 
 ```bash
 uv run python scripts/optim/make_manifest.py smoke
 ```
 
 Checks:
-- [ ] All 8 jobs finish. Copy the wall-clock times from `logs/optim/` into `RESOURCES` in
-      `configs.py` (h_rt), and adjust `gpu_memory` if anything ran out of memory.
-- [ ] The first job's log shows `-P cs599b1`, the GPU request and `uv` all working.
-- [ ] `uv run python scripts/optim/overlap.py rerun`: the Adam rerun and the Muon shared-permutation
-      control should both show Jaccard 1.00. Anything lower is the GPU-nondeterminism floor for
-      every later comparison. Write it down.
+- [ ] All 8 runs finish. Each task log names the GPU it got. It should be an L40S.
+- [ ] Note the wall-clock time per run (task logs) and the GPU use (`task<i>.gpu.csv`).
+- [ ] The Muon shared-permutation control matches the plain layout:
+      `uv run python scripts/optim/overlap.py rerun` (its Muon line should read 1.00).
 - [ ] The Qwen and Gemma runs (20 steps) finish. The Gemma run proves the `tl2` environment works.
 - [ ] The I x G baseline writes `baselines/circuits/EAP_patching_node/ioi_gpt2/importances.json`.
 
-### Phase 2: learning rates (54 jobs)
+### Phase 2: pilot, seed variance (11 runs in 2 packed tasks)
+
+The first real result, and the yardstick for H1: Adam (the paper's headline arm) on IOI / GPT-2
+with 10 seeds, plus a rerun of seed 42. SGD is left out on purpose, so that the equivalence
+margin can be set from this before any optimizer comparison is seen.
+
+```bash
+uv run python scripts/optim/make_manifest.py pilot
+uv run python scripts/optim/seed_variance.py           # after all 11 finish
+```
+
+What `seed_variance.py` reports, and what to do with it:
+1. **Determinism.** The same seed run twice. Jaccard 1.00 means reruns are exact. Anything
+   lower is a ceiling on every later overlap; report it next to them.
+2. **Performance spread.** CPR, Compactness and faithfulness at small sizes, as mean ± sd over
+   seeds.
+3. **Overlap across seeds** at each size, compared with random circuits of the same size. If it
+   is high (say > 0.8 at 5–10%), circuits are seed-robust and H1 can be tested as planned. If it
+   is near random, small circuits are not identifiable even within one optimizer. Then H1 has to
+   be asked at larger sizes, or about selection frequencies instead of single runs.
+4. **Seeds needed.** How much the mean overlap moves when only 5 of the 10 seeds are used. If the
+   spread is small, 5 seeds per arm is enough for `main`.
+5. **Selection frequency.** For each component, how many seeds' circuits contain it, plus its
+   mean rank and the rank's spread, annotated with its role in the published IOI circuit. This
+   separates a stable core from swappable fringe components.
+6. **Trajectory.** Overlap across seeds over training. If it is still rising at step 500, part
+   of the seed variance is under-training; consider more steps before `main`.
+
+Also read the packing numbers here: time per run and mean GPU utilisation. Then adjust
+`PACKING` in `configs.py`.
+
+### Phase 3: learning rates (54 runs)
 
 ```bash
 uv run python scripts/optim/make_manifest.py lr
@@ -126,14 +168,14 @@ uv run python scripts/optim/summarize.py --pick-lr     # after all 54 finish
 Copy each pick into `TUNED_LR` in `configs.py` and record the change in the PR. If a pick is at
 the edge of its grid, extend the grid first.
 
-### Phase 3: main runs (90 jobs, 72 new) and baselines (12)
+### Phase 4: main runs (90 runs) and baselines (12)
 
 ```bash
 uv run python scripts/optim/make_manifest.py main
 uv run python scripts/optim/make_manifest.py baselines
 ```
 
-### Phase 4: H1 analysis (CPU, a login node is fine)
+### Phase 5: H1 analysis (CPU, a login node is fine)
 
 ```bash
 uv run python scripts/optim/summarize.py                   # performance table
@@ -141,6 +183,7 @@ uv run python scripts/optim/overlap.py h1                  # primary analysis
 uv run python scripts/optim/overlap.py h1 --include-input  # robustness check
 uv run python scripts/optim/overlap.py h1 --only heads     # robustness check
 uv run python scripts/optim/regime.py                      # is Adam sign-like? when do circuits settle?
+uv run python scripts/optim/seed_variance.py --arm sgd --seeds 42 43 44 45 46   # SGD's own seed spread
 ```
 
 How to read the output:
@@ -156,7 +199,7 @@ How to read the output:
   sign-like at node level, ε = 1e-2 does not change Adam's behaviour there, and H2 can only be
   tested on neurons.
 
-### Phase 5: H3, Muon relabelling (4 + 35 jobs, GPT-2 only)
+### Phase 6: H3, Muon relabelling (4 + 35 runs, GPT-2 only)
 
 ```bash
 uv run python scripts/optim/make_manifest.py h3lr
@@ -170,7 +213,7 @@ H3 is supported if `J relab` is clearly below 1, and more so if it is close to o
 `J seed`, which means relabelling moves the circuit about as much as reseeding does. The
 `shared` column is the control and must be about 1.
 
-### Phase 6: H2, neurons (8 + 15 jobs, 48 GB GPU, stretch)
+### Phase 7: H2, neurons (8 + 15 runs, stretch)
 
 ```bash
 uv run python scripts/optim/make_manifest.py h2lr      # pick H2_TUNED_LR from the run logs / jsons
@@ -181,7 +224,7 @@ uv run python scripts/optim/overlap.py h2
 The H2 overlap has no performance gate yet; `eval_sva`'s result JSONs have the numbers to
 build one. `--log-grad-stats 100` writes |grad| percentiles to the job log, to compare with ε.
 
-### Phase 7: test-split numbers for the report
+### Phase 8: test-split numbers for the report
 
 Everything above is evaluated on validation, which we use for tuning and gating. For the report,
 re-evaluate the saved circuits on the test split. `scripts/mib/reeval_mib_accauc.py` does this
@@ -190,22 +233,25 @@ relying on it.
 
 ## Compute budget
 
-| Phase | Jobs | GPT-2 | Qwen | Gemma (tl2) | Llama |
-|---|---|---|---|---|---|
-| smoke | 8 | 6 | 1 | 1 | – |
-| lr | 54 | 9 | 18 | 27 | – |
-| main | 90 (72 new) | 15 | 30 | 45 | – |
-| baselines | 12 | 2 | 4 | 6 | – |
-| h3lr + h3 | 39 | 39 | – | – | – |
-| h2lr + h2 | 23 | – | – | – | 23 |
+Runs, and the SGE tasks they pack into with the default `PACKING`:
 
-Half of all H1 jobs are Gemma, so Gemma's smoke timing decides the schedule. `make_manifest.py`
+| Phase | Runs | GPT-2 | Qwen | Gemma (tl2) | Llama | SGE tasks |
+|---|---|---|---|---|---|---|
+| smoke | 8 | 6 | 1 | 1 | – | 3 |
+| pilot | 11 | 11 | – | – | – | 2 |
+| lr | 54 | 9 | 18 | 27 | – | 2 + 5 + 14 |
+| main | 90 (68 new after pilot + lr) | 15 | 30 | 45 | – | 2 + 8 + 23 |
+| baselines | 12 | 2 | 4 | 6 | – | 1 + 1 + 3 |
+| h3lr + h3 | 39 | 39 | – | – | – | 1 + 5 |
+| h2lr + h2 | 23 | – | – | – | 23 | 23 |
+
+Half of all H1 runs are Gemma, so Gemma's smoke timing decides the schedule. `make_manifest.py`
 submits with `-tc 8` (at most 8 tasks at once); please keep it low on a shared cluster.
 
 ## Suggested split
 
-- **Yuqi**: Phases 0–3 (getting runs through SGE, LR picks), then H3.
-- **Yulu**: baselines, Phase 4 analysis, then H2.
+- **Yuqi**: Phases 0–4 (getting runs through SGE, the pilot, LR picks), then H3.
+- **Yulu**: baselines, Phase 5 analysis, then H2.
 - Each of us reviews the other's PRs (`collaborate.md`). Changes to `configs.py` always go in a PR.
 
 ## Pitfalls
@@ -213,10 +259,13 @@ submits with `-tc 8` (at most 8 tasks at once); please keep it low on a shared c
 - **Gemma-2 must use the `tl2` environment.** `configs.ENV` handles this; don't remove it.
 - **Don't change defaults in `eval_mib.py` or `trainer.py`.** Add flags instead, or the paper's
   numbers stop reproducing.
-- **GPU nondeterminism.** If the smoke rerun is not exactly 1.00, every overlap has a ceiling
+- **GPU nondeterminism.** If the pilot's rerun is not exactly 1.00, every overlap has a ceiling
   below 1. Report that ceiling next to `W`.
 - **The eval_mib additions have only been tested on CPU so far** (unit tests and syntax). The
   smoke phase is their first real run. Check that the snapshot files appear and that the Muon
   log line prints the right layers x heads shape.
-- The SGE resource names (`-P cs599b1`, `gpus`, `gpu_c`, `gpu_memory`) follow SCC's documentation
-  but have not been tried on this project yet. Watch the first smoke submission.
+- **Packing is untested on a GPU.** On the login node it ran fake lines correctly (parallelism,
+  skips, failures, both environments). The first GPU task shows whether 8 GPT-2 runs fit on one
+  card and how much faster they are.
+- The SGE resource names (`-P cs599b1`, `gpus`, `gpu_type`) follow SCC's documentation and its
+  `qconf -sc` listing, but have not been tried on this project yet. Watch the first submission.

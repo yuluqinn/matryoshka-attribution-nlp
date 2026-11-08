@@ -84,13 +84,30 @@ H2_ARMS = {
 H2_TUNED_LR = {"sgd": 1.0, "adam8": 0.05, "adam2": 0.05}   # replace with the h2lr pick
 H2_KS = (100, 1000, 10000, 100000)    # neuron-circuit sizes compared (of 2,293,760)
 
+# --- Pilot: seed variance of one arm on the cheapest cell (README, Phase 2) --------------------
+PILOT_CELL = ("ioi", "gpt2")
+PILOT_ARM = "adam8"                    # the paper's headline optimizer, at TUNED_LR
+PILOT_SEEDS = list(range(42, 52))      # 10 seeds; 42-46 double as the main runs' seeds
+
 # --- Cluster ---------------------------------------------------------------------------------
 # Gemma-2 must run under TransformerLens 2.15.4 (the tl2 dependency group): the default env's
 # Gemma-2 forward is wrong (README.md).
 ENV = {"gpt2": "lm", "qwen2.5": "lm", "gemma2": "tl2", "llama3": "lm"}
-# (SGE -l gpu_memory, -l h_rt) per model. First guesses: replace them with the smoke timings.
-RESOURCES = {"gpt2": ("16G", "02:00:00"), "qwen2.5": ("16G", "03:00:00"),
-             "gemma2": ("40G", "06:00:00"), "llama3": ("48G", "06:00:00")}
+# Every job asks for the same GPU model, so runs never differ by hardware. L40S is the largest
+# pool this project can reach on SCC (about 110 cards across the shared nodes and the 12 h *-pub
+# queues; checked with `qgpus -v` on 2026-11-07). It has 48 GB and compute capability 8.9, so every
+# model here fits. Avoid V100: the lm env's torch is built for CUDA 13, which dropped Volta.
+GPU_TYPE = "L40S"
+# Packing: one SGE array task runs `pack` manifest lines on its one GPU, `par` at a time (a new line
+# starts as soon as one finishes). A GPT-2 node run trains at batch size 1 and leaves the GPU mostly
+# idle, so several processes can share it. L40S nodes have 4-16 cores per GPU and each run gets one
+# core (`-pe omp par`). h_rt covers the whole task, all of its lines, and must stay <= 12 h (the
+# *-pub queue limit). These are first guesses: replace them with the timings and the GPU use that
+# the pilot logs (logs/optim/<manifest>/task<i>.gpu.csv).
+PACKING = {"gpt2":    {"pack": 8, "par": 8, "h_rt": "02:00:00"},
+           "qwen2.5": {"pack": 4, "par": 4, "h_rt": "04:00:00"},
+           "gemma2":  {"pack": 2, "par": 2, "h_rt": "08:00:00"},
+           "llama3":  {"pack": 1, "par": 1, "h_rt": "06:00:00"}}
 
 
 def fmt(x):

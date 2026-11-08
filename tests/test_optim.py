@@ -205,3 +205,33 @@ def test_cross_pairs_exclude_same_seed():
     # same-seed pairs agree perfectly; different-seed pairs never do
     assert OV.mean_cross(a, b) == 0.0
     assert OV.mean_cross(a, b, same_seed=True) == 1.0
+
+
+# --- seed variance (scripts/optim/seed_variance.py) -----------------------------------------------
+
+import seed_variance as SV  # noqa: E402
+
+
+def test_selection_frequency_counts_runs():
+    freq = SV.selection_frequency({1: {"a", "b"}, 2: {"a"}, 3: {"a", "c"}})
+    assert freq == {"a": 3, "b": 1, "c": 1}
+
+
+def test_ranks_skip_input_and_break_ties_by_name():
+    r = SV.ranks({"input": 9.0, "x": 1.0, "w": 1.0, "z": 2.0})
+    assert r == {"z": 1, "w": 2, "x": 3}
+
+
+def test_subset_spread_is_zero_when_every_run_agrees():
+    sets = {s: {"a", "b", "c"} for s in range(10)}
+    sd, lo, hi = SV.subset_spread(sets, 5)
+    assert sd == pytest.approx(0.0) and lo == hi == pytest.approx(1.0)
+    assert SV.subset_spread(sets, 10) == (0.0, 1.0, 1.0)      # subset = all runs
+
+
+def test_bootstrap_within_brackets_the_estimate():
+    rng = random.Random(1)
+    names = [f"n{i}" for i in range(40)]
+    sets = {s: set(names[:3]) | set(rng.sample(names[3:], 3)) for s in range(8)}
+    lo, hi = SV.bootstrap_within(sets, n_boot=2000, ci=0.9)
+    assert lo <= OV.mean_within(sets) <= hi

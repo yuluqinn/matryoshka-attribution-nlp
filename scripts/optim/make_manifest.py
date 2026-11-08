@@ -3,14 +3,16 @@
     python scripts/optim/make_manifest.py smoke            # write + print submit commands
     python scripts/optim/make_manifest.py main --status    # done / total per manifest, no writing
 
-One manifest per (phase, model), because SGE array tasks share one resource request and GPU
-memory differs by model. They are written to $MATTR_OPTIM_RESULTS/manifests/<phase>.<model>.tsv.
-Each line is ``env <TAB> cwd <TAB> done-glob <TAB> command``. launch/array.qsub runs line
-$SGE_TASK_ID and skips it when the done-glob already matches, so resubmitting a whole array
-only reruns what is missing. This script never submits anything itself.
+One manifest per (phase, model), because SGE array tasks share one resource request and the
+packing differs by model. They are written to $MATTR_OPTIM_RESULTS/manifests/<phase>.<model>.tsv.
+Each line is ``env <TAB> cwd <TAB> done-glob <TAB> command``. launch/array.qsub packs
+configs.PACKING[model]["pack"] lines into each array task and runs them `par` at a time on one
+GPU of type configs.GPU_TYPE. It skips lines whose done-glob already matches, so resubmitting a
+whole array only reruns what is missing. This script never submits anything itself.
 
 Phases (scripts/optim/README.md has the reasoning and order):
   smoke      pipeline + timing + determinism checks on small cells
+  pilot      seed variance: PILOT_ARM on PILOT_CELL, ten seeds, plus a same-seed rerun
   lr         each H1 arm over its LR grid, seed 42, all six cells
   main       each H1 arm at TUNED_LR, five seeds, all six cells (seed 42 is reused from lr)
   baselines  I x G (MIB `EAP`) and IG (`EAP-IG-inputs`, 10 steps) on all six cells
@@ -21,6 +23,7 @@ Phases (scripts/optim/README.md has the reasoning and order):
 """
 import argparse
 import glob
+import math
 import shlex
 import sys
 from collections import defaultdict
@@ -29,7 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import configs as C  # noqa: E402
 
-PHASES = ["smoke", "lr", "main", "baselines", "h3lr", "h3", "h2lr", "h2"]
+PHASES = ["smoke", "pilot", "lr", "main", "baselines", "h3lr", "h3", "h2lr", "h2"]
 
 
 def q(xs):
@@ -96,6 +99,14 @@ def jobs_for(phase):
             J.append(node_job(t, m, C.ARMS["adam8"]["flags"], C.TUNED_LR["adam8"], C.SEED_TUNE,
                               C.RESULTS / "smoke" / f"tiny_{m}" / f"s{C.SEED_TUNE}",
                               extra=["--steps", "20", "--eval-examples", "50"]))
+    elif phase == "pilot":
+        task, model = C.PILOT_CELL
+        lr = C.TUNED_LR[C.PILOT_ARM]
+        for seed in C.PILOT_SEEDS:
+            J.append(arm_job(task, model, C.PILOT_ARM, lr, seed))
+        # Same config and seed as the first pilot run, written elsewhere. It runs packed, like
+        # every other pilot run, so it measures the nondeterminism floor of the real setup.
+        J.append(node_job(task, model, C.ARMS[C.PILOT_ARM]["flags"], lr, C.SEED_TUNE, C.rerun_dir()))
     elif phase == "lr":
         for arm, spec in C.ARMS.items():
             for lr in spec["lr_grid"]:
@@ -141,6 +152,8 @@ def main():
     ap.add_argument("phase", choices=PHASES)
     ap.add_argument("--status", action="store_true", help="report progress only; write nothing")
     ap.add_argument("--tc", type=int, default=8, help="max concurrent array tasks (qsub -tc)")
+    ap.add_argument("--pack", type=int, default=None, help="override PACKING[model]['pack']")
+    ap.add_argument("--par", type=int, default=None, help="override PACKING[model]['par']")
     a = ap.parse_args()
 
     mdir = C.RESULTS / "manifests"
@@ -156,10 +169,15 @@ def main():
             print(f"{a.phase}.{model}: {n_done}/{len(lines)} done")
             continue
         path.write_text("".join("\t".join(l) + "\n" for l in lines))
-        mem, rt = C.RESOURCES[model]
-        print(f"# {path.name}: {len(lines)} jobs, {n_done} already done")
-        print(f"qsub -N optim-{a.phase}-{model} -t 1-{len(lines)} -tc {a.tc} "
-              f"-l gpu_memory={mem} -l h_rt={rt} scripts/optim/launch/array.qsub {path}")
+        pk = C.PACKING[model]
+        pack = a.pack or pk["pack"]
+        par = min(a.par or pk["par"], pack)
+        n_tasks = math.ceil(len(lines) / pack)
+        print(f"# {path.name}: {len(lines)} runs in {n_tasks} task(s) of up to {pack}, "
+              f"{par} at a time; {n_done} already done")
+        print(f"qsub -N optim-{a.phase}-{model} -t 1-{n_tasks} -tc {a.tc} -pe omp {par} "
+              f"-l gpu_type={C.GPU_TYPE} -l h_rt={pk['h_rt']} -v PACK={pack},PAR={par} "
+              f"scripts/optim/launch/array.qsub {path}")
 
 
 if __name__ == "__main__":
