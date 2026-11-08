@@ -20,6 +20,9 @@
 #   <manifest>/line<NNN>.log            one file per manifest line: the run's own output
 #   <manifest>/task<i>.gpu.csv          nvidia-smi every 15 s: GPU utilisation and memory
 #
+# RESULTS TABLE: after each successful line, record_run.py adds (or replaces) that run's row in
+# results/optim/circuits.csv: config, performance and the component set at every k.
+#
 # Manifest line: env <TAB> cwd <TAB> done-glob <TAB> command. The command refers to $PY, which
 # is set here from env (lm | tl2). Before the first submission, sync both environments on a
 # login node so array tasks never run `uv sync` at the same time (they use --no-sync).
@@ -48,6 +51,7 @@ command -v uv > /dev/null || { echo "uv is not on PATH after sourcing env.sh"; e
 # `wandb sync $WANDB_DIR/wandb/offline-run-*` uploads them later.
 if [ -n "${WANDB_API_KEY:-}" ] || grep -qs 'api.wandb.ai' "$HOME/.netrc"; then export WANDB_MODE=online; fi
 export TOKENIZERS_PARALLELISM=false
+export MATTR_COMMIT=$(git -C "$ROOT" rev-parse --short HEAD)   # stamped into circuits.csv rows
 SLOTS=${NSLOTS:-$PAR}
 export OMP_NUM_THREADS=$(( SLOTS / PAR > 0 ? SLOTS / PAR : 1 ))
 export MKL_NUM_THREADS=$OMP_NUM_THREADS
@@ -94,6 +98,12 @@ run_line() {   # $1 = manifest line number
   echo "[start] line $n -> $log"
   ( cd "$cwd" && echo "$cmd" && eval "$cmd" ) > "$log" 2>&1
   rc=$?
+  if [ "$rc" -eq 0 ]; then   # one row per run in results/optim/circuits.csv (record_run.py)
+    for d in $(compgen -G "$done"); do
+      uv run --project "$ROOT" --no-sync python "$ROOT/scripts/optim/record_run.py" "$(dirname "$d")" >> "$log" 2>&1 \
+        || echo "[warn]  line $n: ran fine but was not recorded in circuits.csv (see $log)"
+    done
+  fi
   echo "$rc" > "$LOGDIR/line$n.rc"
   if [ "$rc" -eq 0 ]; then echo "[done]  line $n in $(( $(date +%s) - t0 ))s"
   else echo "[FAIL]  line $n rc=$rc after $(( $(date +%s) - t0 ))s (see $log)"; fi

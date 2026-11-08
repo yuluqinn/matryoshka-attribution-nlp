@@ -21,6 +21,7 @@ holds everything for that study: the run definitions, the SGE launcher, and the 
 | `scripts/optim/configs.py` | **The one place the study is defined**: cells, seeds, arms, LR grids, tuned LRs, paths, GPU type, packing |
 | `scripts/optim/make_manifest.py` | Writes one job list per (phase, model) and prints the `qsub` lines. `--status` shows progress |
 | `scripts/optim/launch/array.qsub` | SGE array runner: each task runs several manifest lines on one GPU, skips lines whose output exists, and logs GPU use |
+| `scripts/optim/record_run.py` | Adds a run's row to `results/optim/circuits.csv` (called by `array.qsub`); `--rebuild` rescans everything |
 | `scripts/optim/summarize.py` | CPR, Compactness, faithfulness at 1/2/5%; `--pick-lr` |
 | `scripts/optim/seed_variance.py` | The pilot: overlap across seeds, per-component selection frequency, training trajectory |
 | `scripts/optim/overlap.py` | Jaccard overlap, within- vs cross-optimizer gap, bootstrap CIs, equivalence decision |
@@ -32,6 +33,10 @@ phase's seed-42 runs at the chosen lr therefore double as runs of `main`.
 
 ```
 results/optim/       results is a symlink into the team directory (collaborate.md), so both clones share it
+  circuits.csv                     ONE ROW PER RUN: config, CPR / Compactness / faithfulness, and the
+                                   component set at every k (k01..k50, `;`-joined, rank order) plus the
+                                   full ranking. array.qsub adds each run as it finishes;
+                                   `record_run.py --rebuild` regenerates it from the run directories.
   node/<arm>_lr<lr>/s<seed>/       eval_mib outputs + <task>_<model>_snapshots.pt
   muon/lr<lr>_<none|shared0|layer1..5>/s<seed>/
   neuron/<arm>_lr<lr>/s<seed>/     eval_sva outputs (H2)

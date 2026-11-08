@@ -229,6 +229,58 @@ def test_subset_spread_is_zero_when_every_run_agrees():
     assert SV.subset_spread(sets, 10) == (0.0, 1.0, 1.0)      # subset = all runs
 
 
+def _fake_run(d, seed, scores, cpr=1.5):
+    """An eval_mib-style run directory: importances.json, scores.pt (with args), validation.pkl."""
+    import json
+    import pickle
+    d.mkdir(parents=True, exist_ok=True)
+    nodes = {n: {"score": s} for n, s in scores.items()}
+    nodes["logits"] = {"in_graph": True}
+    json.dump({"nodes": nodes}, open(d / "ioi_gpt2_importances.json", "w"))
+    args = {"task": "ioi", "model": "gpt2", "optimizer": "adam", "lr": 0.05, "adam_eps": 1e-8,
+            "muon_rest_lr": None, "seed": seed, "steps": 500, "split": "validation"}
+    torch.save({"args": args, "scores": torch.tensor(list(scores.values()))}, d / "ioi_gpt2_scores.pt")
+    faith = [0.0, 0.0, 0.0, 0.1, 0.2, 0.5, 0.9, 1.1, 1.0, 1.0]
+    pickle.dump({"faithfulnesses": faith, "accuracies": faith, "area_under": cpr, "acc_auc": 0.4},
+                open(d / "ioi_gpt2_validation.pkl", "wb"))
+
+
+def test_record_run_row_has_config_perf_and_nested_k_sets(tmp_path, monkeypatch):
+    import record_run as RR
+    monkeypatch.setattr(RR.C, "RESULTS", tmp_path)
+    scores = {"input": 0.5, "a8.h10": 3.0, "a7.h9": 2.0, "m0": 1.0, "a0.h1": -1.0}
+    run = tmp_path / "node" / "adam8_lr0.05" / "s42"
+    _fake_run(run, 42, scores)
+    (row,) = RR.rows_for_dir(run)
+    assert (row["run"], row["kind"], row["config"]) == ("node/adam8_lr0.05/s42", "node", "adam8_lr0.05")
+    assert (row["task"], row["model"], row["optimizer"], row["seed"]) == ("ioi", "gpt2", "adam", 42)
+    assert row["muon_rest_lr"] == "" and row["cpr"] == 1.5 and row["faith_5%"] == 0.5
+    assert row["n_nodes"] == 5
+    assert row["k01"] == "a8.h10" and row["k03"] == "a8.h10;a7.h9;m0"
+    assert row["k05"] == "a8.h10;a7.h9;m0;input;a0.h1" and row["k06"] == ""   # beyond n_nodes
+    assert row["ranking"] == row["k05"]
+    for k in range(1, 5):                                                     # nested
+        assert set(row[f"k{k:02d}"].split(";")) <= set(row[f"k{k + 1:02d}"].split(";"))
+
+
+def test_record_run_upserts_by_run(tmp_path, monkeypatch):
+    import csv
+    import record_run as RR
+    monkeypatch.setattr(RR.C, "RESULTS", tmp_path)
+    table = tmp_path / "circuits.csv"
+    a, b = tmp_path / "node" / "sgd_lr3" / "s42", tmp_path / "node" / "sgd_lr3" / "s43"
+    _fake_run(a, 42, {"x": 1.0, "y": 2.0}, cpr=1.0)
+    _fake_run(b, 43, {"x": 2.0, "y": 1.0})
+    assert RR.write_table(RR.rows_for_dir(a), table=table) == 1
+    assert RR.write_table(RR.rows_for_dir(b), table=table) == 2
+    _fake_run(a, 42, {"x": 3.0, "y": 2.0}, cpr=2.0)                         # rerun of seed 42
+    assert RR.write_table(RR.rows_for_dir(a), table=table) == 2
+    rows = {r["run"]: r for r in csv.DictReader(open(table))}
+    assert rows["node/sgd_lr3/s42"]["k01"] == "x" and rows["node/sgd_lr3/s42"]["cpr"] == "2.0"
+    assert list(rows["node/sgd_lr3/s42"]) == RR.COLUMNS
+    assert RR.write_table(RR.rows_for_dir(b), replace_all=True, table=table) == 1
+
+
 def test_bootstrap_within_brackets_the_estimate():
     rng = random.Random(1)
     names = [f"n{i}" for i in range(40)]
