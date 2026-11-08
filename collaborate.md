@@ -152,8 +152,10 @@ the experiment. We use the L40S because:
   the shared nodes plus other groups' `*-pub` queues (checked with `qgpus -v` on 2026-11-07;
   `qgpus` alone shows what is free right now).
 - **It has 48 GB**, enough for every model we use, Llama-3.1-8B included.
-- **Don't use V100s**, even though the course queue `academic-gpu` offers them. The default
-  environment's torch is built for CUDA 13, which no longer supports that GPU generation.
+- **V100s work but are slow.** Since d1877d5 the `lm` torch is the cu126 build (the PyPI cu130
+  build is not compiled for the V100's compute capability 7.0), verified on `scc-203`. Still
+  request the L40S so compared runs share one GPU model; fall back to V100 only when the L40S
+  queue is full and the run is not one we compare.
 - **`*-pub` queues cap a job at 12 hours** (`h_rt` ≤ `12:00:00`), and some allow only a minute.
   Give a realistic `h_rt` and SGE picks a queue that fits.
 
