@@ -97,6 +97,9 @@ setfacl -R -m m::rwx /projectnb/cs599b1/projects/mattr-optim
    qsub jobs alike, so launchers can pass `--wandb-project $WANDB_PROJECT`. Never put tokens in
    `env.sh` (the class can read it). The gemma-2-2b weights are already in the shared cache, so
    loading them needs no token; you still need HF access to `google/gemma-2*` for anything not cached.
+   `env.sh` looks for `local.env` in `/projectnb/cs599b1/students/$USER/matryoshka-attribution-nlp/`.
+   If your clone has another name, `export MATTR_LOCAL_ENV=<your clone>/local.env` before sourcing
+   it. `scripts/optim/launch/array.qsub` does this for its own clone automatically.
 5. **Check it works:** `uv run python -m pytest tests`.
 6. **Check the GPU**, once, from a GPU node (`qrsh -P cs599b1 -l gpus=1 -l gpu_type=L40S -l h_rt=00:30:00`),
    in both environments:
@@ -159,34 +162,30 @@ the experiment. We use the L40S because:
 - **`*-pub` queues cap a job at 12 hours** (`h_rt` ≤ `12:00:00`), and some allow only a minute.
   Give a realistic `h_rt` and SGE picks a queue that fits.
 
-### Packing several runs onto one GPU
+### One GPU process at a time; several runs per job, in sequence
 
-**Don't give each small run a GPU of its own.** MAttr trains at batch size 1, so a GPT-2 or
-Qwen-0.5B run leaves its GPU mostly idle and uses a few GB of its 48. Instead, run several
-processes inside one GPU job: one SGE task holds one GPU and runs N runs at a time, starting the
-next as soon as one finishes. This also means fewer jobs waiting in the queue.
+**Never start two GPU processes on the same GPU.** SCC GPUs are in `Exclusive_Process` compute
+mode (`nvidia-smi --query-gpu=compute_mode --format=csv`). Only one process can hold a GPU. A
+second one fails at once with `CUDA error: CUDA-capable device(s) is/are busy or unavailable`. In
+our packing test (2026-11-07, IOI / GPT-2 on an L40S), 7 of 8 runs started side by side died
+this way.
 
-The rules, which our runner `scripts/optim/launch/array.qsub` follows (on the
-`yu7itu/optim-framework` branch until it is merged; `scripts/optim/README.md` explains it):
+There would be little to gain anyway. A GPT-2 node run is about 1 min of start-up, 10 s of
+training (500 steps) and about 10 min of MIB evaluation (10 sizes x 10000 validation examples).
+During evaluation the GPU is about 94% busy, and the run uses about 5 GB.
 
-- **One CPU core per concurrent run.** Request it with `-pe omp N`. Set `OMP_NUM_THREADS` to
-  cores ÷ runs, or the processes fight over the CPU. L40S nodes have 4–16 cores per GPU, so N ≤ 8.
-- **One log file per run**, not one interleaved stream. Also record GPU use, e.g. a background
-  `nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 15 > gpu.csv &`.
-- **A failed run must not stop the others**, and resubmitting must skip finished runs, so a
-  rerun redoes only what is missing.
-- **Set `h_rt` for the whole packed job**, not for one run, and keep it ≤ 12 h.
-- **Prepare on a login node first**:
-  - sync the environments (`uv sync`, and the `tl2` one), so that N processes never run
-    `uv sync` at once;
-  - download the models and datasets, so that N processes never download the same files at once.
-- **If a packed job runs out of GPU memory, lower N.** Packing doesn't change results, because
-  every process is independent.
+What we do instead, in `scripts/optim/launch/array.qsub` (`scripts/optim/README.md` explains it):
 
-Starting points for N, per model: **GPT-2 8, Qwen2.5-0.5B 4, Gemma-2-2B 2, Llama-3.1-8B 1**
-(`PACKING` in `scripts/optim/configs.py`). These are first guesses. A test is running on IOI /
-GPT-2: 8 runs packed on one L40S against 1 run alone. Replace them with what it measures: time
-per run, mean GPU utilisation and peak memory.
+- **One job, several runs, one after another.** A job runs a few runs in sequence (`PACKING` in
+  `scripts/optim/configs.py`: 4 for GPT-2, 2 for Qwen, 1 for Gemma and Llama), so they share one
+  queue wait. For speed, spread runs over several jobs, and so over several GPUs (`qsub -t`).
+- **Set `h_rt` for the whole job** (all of its runs), and keep it ≤ 12 h.
+- **One log file per run**, plus a GPU-use log for the job's own GPU. `nvidia-smi` lists every
+  GPU on the node, so select yours with `-i $CUDA_VISIBLE_DEVICES`.
+- **A failed run must not stop the others**, and resubmitting must skip finished runs.
+- **Prepare on a login node first**: sync the environments (`uv sync`, and the `tl2` one), and
+  download the models and datasets, so that jobs starting together don't sync or download the
+  same files at once.
 
 ## Branches and pull requests
 
