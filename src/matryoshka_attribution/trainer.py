@@ -55,6 +55,8 @@ def learn_scores(
     log_every: int = 0,
     logger=None,
     k_sampler=None,
+    muon_kw: Optional[dict] = None,
+    on_opt_step: Optional[Callable[[int, torch.optim.Optimizer], None]] = None,
 ) -> TrainResult:
     """Learn attribution ``scores`` over ``total`` nodes by minimizing ``loss_fn(mask)``.
 
@@ -69,6 +71,17 @@ def learn_scores(
     (rho = 6 t (1-t) under uniform k, 2t under log k, 1 under logit k), through the soft top-k
     Jacobian and with the recomputation of intervened parents attached. Same per-step cost as
     learning (one forward + backward); no learning rate.
+
+    ``optimizer="muon"`` (2026-11, scripts/optim H3): ``muon.BlockMuon``, i.e. Muon on the
+    layers x heads block and SGD at ``muon_kw["rest_lr"]`` on the other coordinates.
+    ``muon_kw`` holds the rest of BlockMuon's keyword arguments (``block_offset``,
+    ``block_shape``, and optionally ``momentum``, ``nesterov``, ``ortho``, ``perm``). ``lr`` is
+    the head-block learning rate.
+
+    ``on_opt_step(step, optimizer)`` runs right after each ``optimizer.step()``. ``scores.grad``
+    still holds that step's gradient and the optimizer state is current, so callers can
+    snapshot scores, gradients and Adam's second moments. It must not modify anything. Both
+    new arguments default to None, which leaves every existing call unchanged.
     """
     frozen = optimizer == "none"
     scores = nn.Parameter(torch.zeros(total, device=device))
@@ -87,7 +100,15 @@ def learn_scores(
     # frozen: lr 0 keeps the forward at the init while the loop below still computes .grad.
     groups = [{"params": main_params, "lr": 0.0 if frozen else lr, **adam_kw}]
     frozen_acc, frozen_n = (torch.zeros(total, dtype=torch.float64, device=device), 0) if frozen else (None, 0)
-    optimizer_ = opt_cls(groups)
+    if optimizer == "muon":
+        if not muon_kw or "rest_lr" not in muon_kw:
+            raise ValueError("optimizer='muon' needs muon_kw with rest_lr, block_offset, block_shape")
+        from .muon import BlockMuon
+        optimizer_ = BlockMuon(main_params, lr=lr, **muon_kw)
+    elif optimizer not in ("adam", "sgd", "none"):
+        raise ValueError(f"unknown optimizer {optimizer!r} (adam | sgd | none | muon)")
+    else:
+        optimizer_ = opt_cls(groups)
 
     result = TrainResult(scores=scores)
     t0 = time.time()
@@ -170,6 +191,8 @@ def learn_scores(
             elif gn64 > grad_norm:
                 scores.grad.mul_(grad_norm / gn64)
         optimizer_.step()
+        if on_opt_step is not None:
+            on_opt_step(step, optimizer_)
         if frozen and scores.grad is not None:
             frozen_acc -= scores.grad.detach().double()   # goodness = -loss, as SGD would subtract
             frozen_n += 1

@@ -1,0 +1,207 @@
+"""Optimizer-robustness study (scripts/optim/): Muon block optimizer, relabelling, trainer hooks,
+and the overlap statistics. Pure torch / numpy, CPU, no model."""
+import itertools
+import math
+import random
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+from matryoshka_attribution import learn_scores
+from matryoshka_attribution.muon import BlockMuon, make_relabel_perm, orthogonalize
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "optim"))
+import overlap as OV  # noqa: E402
+
+L, H = 4, 6                      # a small "layers x heads" block
+TOTAL = 1 + L * H + L            # input + heads + MLPs, eval_mib's node layout
+
+
+def toy_problem(seed=0):
+    """A fixed linear-plus-quadratic objective over the mask, so training is deterministic."""
+    g = torch.Generator().manual_seed(seed)
+    w = torch.randn(TOTAL, generator=g)
+    return w, (lambda mask: -(w * mask).sum() + 0.05 * (mask ** 2).sum())
+
+
+def train(optimizer, seed=0, steps=40, lr=0.05, **kw):
+    torch.manual_seed(seed)
+    _, loss_fn = toy_problem()
+    return learn_scores(TOTAL, loss_fn, steps=steps, lr=lr, optimizer=optimizer, **kw).scores
+
+
+def muon_kw(perm=None, ortho="ns5"):
+    return {"rest_lr": 1.0, "block_offset": 1, "block_shape": (L, H), "perm": perm, "ortho": ortho}
+
+
+# --- orthogonalisation --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("shape", [(6, 6), (4, 7), (9, 3)])
+def test_svd_orthogonalize_is_polar_factor(shape):
+    torch.manual_seed(0)
+    G = torch.randn(*shape)
+    O = orthogonalize(G, "svd")
+    sv = torch.linalg.svdvals(O)
+    assert torch.allclose(sv, torch.ones_like(sv), atol=1e-5)
+    # polar factor: O^T G is symmetric positive semi-definite
+    S = O.T @ G if shape[0] >= shape[1] else G @ O.T
+    assert torch.allclose(S, S.T, atol=1e-4)
+
+
+def test_ns5_singular_values_near_one():
+    torch.manual_seed(0)
+    sv = torch.linalg.svdvals(orthogonalize(torch.randn(12, 12), "ns5"))
+    assert sv.min() > 0.5 and sv.max() < 1.3
+
+
+def test_orthogonalize_zero_matrix_is_zero():
+    for m in ("ns5", "svd"):
+        assert torch.count_nonzero(orthogonalize(torch.zeros(3, 5), m)) == 0
+
+
+def test_orthogonalize_column_permutation_equivariant():
+    torch.manual_seed(0)
+    G, perm = torch.randn(L, H), torch.randperm(H)
+    for m in ("ns5", "svd"):
+        assert torch.allclose(orthogonalize(G[:, perm], m), orthogonalize(G, m)[:, perm], atol=1e-5)
+
+
+# --- relabelling ----------------------------------------------------------------------------------
+
+def test_relabel_perm_kinds():
+    assert make_relabel_perm(L, H, "none") is None
+    shared = make_relabel_perm(L, H, "shared", seed=3)
+    assert (shared == shared[0]).all()
+    layer = make_relabel_perm(L, H, "layer", seed=3)
+    for row in itertools.chain(shared, layer):
+        assert sorted(row.tolist()) == list(range(H))
+    assert not (layer == layer[0]).all()
+
+
+def test_relabel_perm_does_not_touch_global_rng():
+    torch.manual_seed(123)
+    a = torch.rand(3)
+    torch.manual_seed(123)
+    make_relabel_perm(L, H, "layer", seed=9)
+    assert torch.equal(torch.rand(3), a)
+
+
+# --- BlockMuon inside learn_scores ----------------------------------------------------------------
+
+def test_muon_shared_relabel_matches_identity():
+    """A column permutation shared by every layer is a symmetry of Muon: same scores."""
+    base = train("muon", muon_kw=muon_kw())
+    shared = train("muon", muon_kw=muon_kw(make_relabel_perm(L, H, "shared", seed=1)))
+    assert torch.allclose(base, shared, atol=1e-5)
+
+
+def test_muon_per_layer_relabel_changes_scores():
+    base = train("muon", muon_kw=muon_kw())
+    layer = train("muon", muon_kw=muon_kw(make_relabel_perm(L, H, "layer", seed=1)))
+    assert (base[1:1 + L * H] - layer[1:1 + L * H]).abs().max() > 1e-3
+
+
+def test_muon_rest_coordinates_follow_sgd():
+    """Outside the head block BlockMuon is plain SGD at rest_lr: one step from zero init."""
+    torch.manual_seed(0)
+    _, loss_fn = toy_problem()
+    s_muon = learn_scores(TOTAL, loss_fn, steps=1, lr=0.05, optimizer="muon", muon_kw=muon_kw())
+    torch.manual_seed(0)
+    s_sgd = learn_scores(TOTAL, loss_fn, steps=1, lr=1.0, optimizer="sgd")
+    rest = torch.ones(TOTAL, dtype=torch.bool)
+    rest[1:1 + L * H] = False
+    assert torch.allclose(s_muon.scores[rest], s_sgd.scores[rest], atol=1e-6)
+
+
+def test_muon_requires_kwargs():
+    with pytest.raises(ValueError):
+        train("muon", muon_kw=None)
+    with pytest.raises(ValueError):
+        BlockMuon([torch.nn.Parameter(torch.zeros(5))], lr=0.1, rest_lr=1.0,
+                  block_offset=1, block_shape=(L, H))
+
+
+@pytest.mark.parametrize("opt", ["sgd", "adam"])
+def test_coordinatewise_optimizers_are_relabel_invariant(opt):
+    """SGD and Adam act per coordinate, so permuting the heads within a layer permutes the
+    learned scores the same way. This is why H3 only needs to test Muon."""
+    perm = make_relabel_perm(L, H, "layer", seed=5)
+    idx = torch.arange(TOTAL)
+    idx[1:1 + L * H] = (1 + torch.arange(L)[:, None] * H + perm).reshape(-1)   # new -> old index
+    w, _ = toy_problem()
+    wp = w[idx]
+    torch.manual_seed(0)
+    base = learn_scores(TOTAL, lambda m: -(w * m).sum() + 0.05 * (m ** 2).sum(),
+                        steps=40, lr=0.05, optimizer=opt).scores
+    torch.manual_seed(0)
+    perm_run = learn_scores(TOTAL, lambda m: -(wp * m).sum() + 0.05 * (m ** 2).sum(),
+                            steps=40, lr=0.05, optimizer=opt).scores
+    assert torch.allclose(perm_run, base[idx], atol=1e-5)
+
+
+def test_on_opt_step_is_read_only_and_sees_state():
+    seen = []
+
+    def hook(step, opt):
+        p = opt.param_groups[0]["params"][0]
+        seen.append((step, p.grad is not None, "exp_avg_sq" in opt.state[p]))
+
+    with_hook = train("adam", on_opt_step=hook)
+    without = train("adam")
+    assert torch.equal(with_hook, without)
+    assert len(seen) == 40 and all(g and v for _, g, v in seen)
+
+
+def test_unknown_optimizer_rejected():
+    with pytest.raises(ValueError):
+        train("adamw")
+
+
+# --- overlap statistics ---------------------------------------------------------------------------
+
+def test_topn_matches_mib_rule():
+    scores = {f"n{i}": float(i) for i in range(157)}
+    scores["input"] = 1e9
+    assert OV.circuit_size(0.01, 158) == int(0.01 * 158)
+    top = OV.top_set(scores, 0.05)
+    assert len(top) == int(0.05 * 158) and "input" in top
+    assert "input" not in OV.top_set(scores, 0.05, exclude_input=True)
+
+
+def test_jaccard_basic():
+    assert OV.jaccard({1, 2}, {2, 3}) == pytest.approx(1 / 3)
+    assert OV.jaccard({1}, {1}) == 1.0
+    assert math.isnan(OV.jaccard(set(), set()))
+
+
+def test_expected_random_jaccard_matches_simulation():
+    N, n = 40, 6
+    rng = random.Random(0)
+    sims = [OV.jaccard(set(rng.sample(range(N), n)), set(rng.sample(range(N), n)))
+            for _ in range(20000)]
+    assert OV.expected_random_jaccard(N, n) == pytest.approx(sum(sims) / len(sims), abs=0.005)
+
+
+def test_bootstrap_gap_centred_when_groups_identical():
+    """Two optimizers drawing circuits from the same distribution -> gap CI covers 0."""
+    rng = random.Random(0)
+    names = [f"n{i}" for i in range(60)]
+    core = names[:6]
+
+    def run():
+        return set(core[:4]) | set(rng.sample(names[4:], 4))
+
+    a = {s: run() for s in range(5)}
+    b = {s: run() for s in range(5)}
+    est, lo, hi = OV.bootstrap_gap(a, b, n_boot=2000, ci=0.9, seed=0)
+    assert lo <= 0 <= hi
+
+
+def test_cross_pairs_exclude_same_seed():
+    a = {1: {"x"}, 2: {"y"}}
+    b = {1: {"x"}, 2: {"y"}}
+    # same-seed pairs agree perfectly; different-seed pairs never do
+    assert OV.mean_cross(a, b) == 0.0
+    assert OV.mean_cross(a, b, same_seed=True) == 1.0

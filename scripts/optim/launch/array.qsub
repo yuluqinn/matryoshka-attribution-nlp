@@ -1,0 +1,54 @@
+#!/bin/bash -l
+# SGE array runner for the optimizer-robustness manifests (scripts/optim/make_manifest.py).
+# Task i runs line i of the manifest given as $1. Submit from the REPO ROOT with the qsub line
+# that make_manifest.py prints, e.g.
+#
+#   mkdir -p logs/optim
+#   qsub -N optim-main-gpt2 -t 1-15 -tc 8 -l gpu_memory=16G -l h_rt=02:00:00 \
+#        scripts/optim/launch/array.qsub results/optim/manifests/main.gpt2.tsv
+#
+# Flags on the qsub command line override the defaults below.
+#
+# Before the first submission, sync both environments on a login node so that array tasks
+# never run `uv sync` concurrently (they run with --no-sync):
+#   uv sync
+#   UV_PROJECT_ENVIRONMENT=.venv-tl2 uv sync --no-default-groups --group tl2
+#
+# Manifest line: env <TAB> cwd <TAB> done-glob <TAB> command. The command refers to $PY,
+# which is set here from env (lm | tl2). A task whose done-glob already matches exits at
+# once, so rerunning a whole array only redoes the missing or failed lines.
+#$ -P cs599b1
+#$ -l gpus=1
+#$ -l gpu_c=8.0
+#$ -pe omp 4
+#$ -j y
+#$ -o logs/optim/
+#$ -cwd
+set -euo pipefail
+
+MANIFEST=$1
+ROOT=$(pwd)
+export PATH="$HOME/.local/bin:$PATH"
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
+LINE=$(sed -n "${SGE_TASK_ID}p" "$MANIFEST")
+if [ -z "$LINE" ]; then echo "no line $SGE_TASK_ID in $MANIFEST"; exit 1; fi
+IFS=$'\t' read -r ENV_NAME CWD DONE CMD <<< "$LINE"
+
+if compgen -G "$DONE" > /dev/null; then
+  echo "[skip] task $SGE_TASK_ID already done: $DONE"
+  exit 0
+fi
+
+case "$ENV_NAME" in
+  lm)  PY="uv run --project $ROOT --no-sync python" ;;
+  tl2) PY="env UV_PROJECT_ENVIRONMENT=$ROOT/.venv-tl2 uv run --project $ROOT --no-sync --no-default-groups --group tl2 python" ;;
+  *)   echo "unknown env '$ENV_NAME'"; exit 1 ;;
+esac
+
+echo "[run] task $SGE_TASK_ID  host $(hostname)  gpu ${CUDA_VISIBLE_DEVICES:-?}  env $ENV_NAME  commit $(git -C "$ROOT" rev-parse --short HEAD)"
+echo "$CMD"
+cd "$CWD"
+START=$(date +%s)
+eval "$CMD"
+echo "[done] task $SGE_TASK_ID in $(( $(date +%s) - START ))s"

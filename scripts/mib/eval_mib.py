@@ -91,8 +91,27 @@ def main():
                              "sign(g) regime at large substrates; 1e-2 restores magnitude "
                              "weighting (see scripts/sva/launch/submit_adam_eps_followup.sh). Encode a "
                              "non-default value in --output -- it is not in any filename.")
-    parser.add_argument("--optimizer", type=str, default="adam", choices=["adam", "sgd", "none"],
-                        help="Mask-score optimizer (sgd accumulates raw g*delta; adam normalizes).")
+    parser.add_argument("--optimizer", type=str, default="adam", choices=["adam", "sgd", "none", "muon"],
+                        help="Mask-score optimizer (sgd accumulates raw g*delta; adam normalizes; "
+                             "muon = Muon on the layers x heads block + SGD at --muon-rest-lr "
+                             "elsewhere, see matryoshka_attribution/muon.py).")
+    # Optimizer-robustness study (scripts/optim/README.md). Every flag below is inert unless it
+    # is set, so runs that do not pass them behave exactly as before.
+    parser.add_argument("--muon-rest-lr", type=float, default=None,
+                        help="muon: SGD lr for the coordinates outside the head block (input, MLPs). "
+                             "Required with --optimizer muon; --lr is the head-block lr.")
+    parser.add_argument("--muon-momentum", type=float, default=0.95)
+    parser.add_argument("--muon-ortho", default="ns5", choices=["ns5", "svd"],
+                        help="muon: Newton-Schulz (reference Muon) or exact polar factor")
+    parser.add_argument("--muon-relabel", default="none", choices=["none", "shared", "layer"],
+                        help="muon: relabel heads within each layer as the optimizer sees them. "
+                             "shared = one permutation for all layers (control, must match none); "
+                             "layer = an independent permutation per layer (H3)")
+    parser.add_argument("--muon-relabel-seed", type=int, default=0,
+                        help="seed for --muon-relabel (its own generator; the global RNG is untouched)")
+    parser.add_argument("--snapshot-every", type=int, default=0, metavar="N",
+                        help="every N steps (and at the last step) store the scores, the gradient "
+                             "and, for Adam, sqrt(v_hat) in <task>_<model>_snapshots.pt (0 = off)")
     parser.add_argument("--n_iters", type=int, default=30)
     parser.add_argument("--split", type=str, default="validation",
                         help="Split to EVALUATE the circuit on (held out)")
@@ -166,6 +185,8 @@ def main():
     args = parser.parse_args()
     if args.model is None or args.task is None:
         parser.error("--model and --task are required (via CLI or config)")
+    if args.optimizer == "muon" and args.muon_rest_lr is None:
+        parser.error("--optimizer muon needs --muon-rest-lr (the SGD lr outside the head block)")
 
     # W&B init. Project defaults to l2a-mib (one project per dataset, wandb_util.PROJECTS);
     # it used to default to "circuits", which pooled these with unrelated runs.
@@ -322,11 +343,56 @@ def main():
         on_step = lambda step, k, lv, sc: wandb.log(
             {"loss": lv, "k": k, "k_frac": k / total}, step=step)
 
+    # Score layout (eval_mib's own unpacking below): [input?] + L*H heads (row-major) + L MLPs.
+    # The Muon head block and the snapshot node names both depend on it, so check it holds
+    # before relying on it. Runs that use neither feature skip the check.
+    off = 1 if args.include_input else 0
+    n_layers, n_heads = hooker.num_layers, hooker.num_heads
+    if args.optimizer == "muon" or args.snapshot_every:
+        if total != off + n_layers * n_heads + n_layers:
+            raise RuntimeError(f"unexpected node layout: total={total}, expected "
+                               f"{off} + {n_layers}*{n_heads} + {n_layers}")
+    node_names = ((["input"] if args.include_input else [])
+                  + [f"a{L}.h{H}" for L in range(n_layers) for H in range(n_heads)]
+                  + [f"m{L}" for L in range(n_layers)])
+
+    muon_kw = None
+    if args.optimizer == "muon":
+        from matryoshka_attribution.muon import make_relabel_perm
+        perm = make_relabel_perm(n_layers, n_heads, args.muon_relabel, args.muon_relabel_seed)
+        muon_kw = {"rest_lr": args.muon_rest_lr, "block_offset": off,
+                   "block_shape": (n_layers, n_heads), "momentum": args.muon_momentum,
+                   "ortho": args.muon_ortho, "perm": perm}
+        logger.info("Muon on the %dx%d head block (relabel=%s, seed=%d), SGD lr %g elsewhere",
+                    n_layers, n_heads, args.muon_relabel, args.muon_relabel_seed, args.muon_rest_lr)
+
+    snaps = {"step": [], "scores": [], "grad": [], "sqrt_vhat": []}
+    on_opt_step = None
+    if args.snapshot_every:
+        def on_opt_step(step, opt):
+            if (step + 1) % args.snapshot_every and step + 1 != args.steps:
+                return
+            p = opt.param_groups[0]["params"][0]
+            snaps["step"].append(step + 1)
+            snaps["scores"].append(p.detach().float().cpu().clone())
+            snaps["grad"].append(p.grad.detach().float().cpu().clone() if p.grad is not None
+                                 else torch.full((total,), float("nan")))
+            st = opt.state.get(p, {})
+            if isinstance(opt, torch.optim.Adam) and "exp_avg_sq" in st:
+                # torch Adam's denominator is sqrt(exp_avg_sq / (1 - beta2^t)) + eps, so this is
+                # the quantity to compare with eps: >> eps means sign-like Adam, << eps means
+                # SGD with momentum at lr/eps.
+                t = float(st["step"])
+                beta2 = opt.param_groups[0]["betas"][1]
+                snaps["sqrt_vhat"].append(
+                    (st["exp_avg_sq"].detach().float() / (1 - beta2 ** t)).sqrt().cpu())
+
     result = learn_scores(
         total, loss_fn, steps=args.steps, variant=args.masking,
         k_schedule=args.k_schedule, k_avg=args.k_avg, T=args.T, n_iters=args.n_iters, lr=args.lr,
         optimizer=args.optimizer, l0_lambda=args.l0_lambda, adam_eps=args.adam_eps,
         device=device, on_step=on_step, logger=logger, log_every=50,
+        muon_kw=muon_kw, on_opt_step=on_opt_step,
     )
     scores = result.scores
     loss_log = result.loss_log
@@ -343,6 +409,19 @@ def main():
         for row in train_log:
             f.write("%d,%.6g,%.6g,%.6g\n" % row)
     logger.info("Saved train log to %s", log_path)
+
+    if args.snapshot_every:
+        snap_path = output_dir / f"{args.task}_{args.model}_snapshots.pt"
+        torch.save({
+            "names": node_names,
+            "step": snaps["step"],
+            "scores": torch.stack(snaps["scores"]) if snaps["scores"] else None,
+            "grad": torch.stack(snaps["grad"]) if snaps["grad"] else None,
+            "sqrt_vhat": torch.stack(snaps["sqrt_vhat"]) if snaps["sqrt_vhat"] else None,
+            "adam_eps": args.adam_eps if args.optimizer == "adam" else None,
+            "args": vars(args),
+        }, snap_path)
+        logger.info("Saved %d score snapshots to %s", len(snaps["step"]), snap_path)
 
     if args.skip_eval:
         logger.info("Skipping MIB eval (--skip-eval)")
