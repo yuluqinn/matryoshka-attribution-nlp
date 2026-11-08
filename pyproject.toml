@@ -25,7 +25,9 @@ packages = ["src/matryoshka_attribution"]
 
 [dependency-groups]
 # The language-model stack every LM experiment needs. Installed by default (`uv sync` / `uv run`).
-lm = ["torch>=2.12.0", "transformers>=5.9.0", "transformer-lens>=3.2.1"]
+# torch pinned to the version the authors' lock resolved (2.12.0) so the cu126 source below
+# does not silently move it to a newer release.
+lm = ["torch==2.12.0", "transformers>=5.9.0", "transformer-lens>=3.2.1"]
 # ViT teaser (scripts/vit): torchvision ViT + AttnLRP via lxt/zennit. lxt 2.1 imports transformers
 # internals removed in v5, so this group cannot share an environment with `lm`; it lives in its own
 # uv-managed env:  UV_PROJECT_ENVIRONMENT=.venv-vit uv run --no-default-groups --group vit python ...
@@ -49,3 +51,16 @@ conflicts = [
     [{ group = "lm" }, { group = "tl2" }],
     [{ group = "vit" }, { group = "tl2" }],
 ]
+
+# BU SCC (2026-11-07): the default PyPI torch 2.12 wheel is the cu130 build, which needs a
+# CUDA-13 driver and is not compiled for compute capability 7.0 (V100). The SCC GPU nodes run
+# a CUDA 12.6 driver and include V100s, so the `lm` group takes the same torch version from the
+# cu126 index instead (same 2.12.0, only the CUDA build differs). `tl2` keeps PyPI's torch 2.5.1
+# (a cu124 build, fine on a 12.6 driver).
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu126", group = "lm" }]
