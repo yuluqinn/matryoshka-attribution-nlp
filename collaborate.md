@@ -52,7 +52,7 @@ export HF_DATASETS_CACHE=$HF_HOME/datasets
 export UV_CACHE_DIR=$MATTR_TEAM/uv_cache
 export UV_PYTHON_INSTALL_DIR=$MATTR_TEAM/uv_python
 export WANDB_DIR=$MATTR_TEAM/wandb
-export WANDB_MODE=offline
+export WANDB_PROJECT=mattr-optim
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 umask 002
 ```
@@ -248,9 +248,9 @@ repo. For each result, the PR (or the experiment log we keep) records:
 3. the **results directory** it wrote (always under `/projectnb/cs599b1/projects/mattr-optim/results/`),
 4. the environment group (`lm` / `tl2` / `vit`) and the seed.
 
-wandb logging is on by default in `eval_mib*.py` and `eval_sva.py`. Without a key it falls back
-to offline mode. Use `--no-wandb` for quick tests. If we set up a team wandb entity, pass it with
-`--wandb-entity`.
+wandb logging is on by default in `eval_mib*.py` and `eval_sva.py`. Our project is **`mattr-optim`**;
+the scripts default to a per-dataset project name, so pass `--wandb-project mattr-optim` on every
+run that counts. Log in once with `uv run wandb login`. Use `--no-wandb` for quick tests.
 
 ## Before you open a PR
 
