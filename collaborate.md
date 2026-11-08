@@ -96,7 +96,7 @@ setfacl -R -m m::rwx /projectnb/cs599b1/projects/mattr-optim
    class can read it). The gemma-2-2b weights are already in the shared cache, so loading them
    needs no token; you still need HF access to `google/gemma-2*` for anything not cached yet.
 5. **Check it works:** `uv run python -m pytest tests`.
-6. **Check the GPU**, once, from a GPU node (`qrsh -P cs599b1 -l gpus=1 -l gpu_c=7.0 -l h_rt=00:30:00`),
+6. **Check the GPU**, once, from a GPU node (`qrsh -P cs599b1 -l gpus=1 -l gpu_type=L40S -l h_rt=00:30:00`),
    in both environments:
    ```bash
    uv run python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
@@ -122,7 +122,7 @@ launcher you need and wrap it in an SGE script like this:
 #$ -l h_rt=04:00:00
 #$ -pe omp 4
 #$ -l gpus=1
-#$ -l gpu_c=7.0            # minimum GPU compute capability; raise for bigger models
+#$ -l gpu_type=L40S        # one GPU model for every run; see "Which GPU" below
 #$ -j y
 #$ -o logs/$JOB_NAME.$JOB_ID.log
 #$ -cwd                    # submit from the repo root
@@ -136,6 +136,52 @@ uv run python scripts/mib/eval_mib.py --model gpt2 --task ioi \
 
 `qsub <script>` (logs go to the shared `logs/` through the symlink). Check with `qstat -u $USER`. Save SGE scripts you want to
 keep as `scripts/<group>/launch/*.qsub` so they don't get mixed up with the SLURM ones.
+Before submitting, `qsub -w v <same options> <script>` checks that some queue can take the
+request, without submitting anything.
+
+### Which GPU
+
+**Request one GPU model for every run: `-l gpu_type=L40S`.** If runs we compare land on
+different GPU models, their numbers can differ slightly for reasons that have nothing to do with
+the experiment. We use the L40S because:
+
+- **It is the easiest to get.** It is the largest pool `cs599b1` can reach: about 110 cards on
+  the shared nodes plus other groups' `*-pub` queues (checked with `qgpus -v` on 2026-11-07;
+  `qgpus` alone shows what is free right now).
+- **It has 48 GB**, enough for every model we use, Llama-3.1-8B included.
+- **Don't use V100s**, even though the course queue `academic-gpu` offers them. The default
+  environment's torch is built for CUDA 13, which no longer supports that GPU generation.
+- **`*-pub` queues cap a job at 12 hours** (`h_rt` ≤ `12:00:00`), and some allow only a minute.
+  Give a realistic `h_rt` and SGE picks a queue that fits.
+
+### Packing several runs onto one GPU
+
+**Don't give each small run a GPU of its own.** MAttr trains at batch size 1, so a GPT-2 or
+Qwen-0.5B run leaves its GPU mostly idle and uses a few GB of its 48. Instead, run several
+processes inside one GPU job: one SGE task holds one GPU and runs N runs at a time, starting the
+next as soon as one finishes. This also means fewer jobs waiting in the queue.
+
+The rules, which our runner `scripts/optim/launch/array.qsub` follows (on the
+`yu7itu/optim-framework` branch until it is merged; `scripts/optim/README.md` explains it):
+
+- **One CPU core per concurrent run.** Request it with `-pe omp N`. Set `OMP_NUM_THREADS` to
+  cores ÷ runs, or the processes fight over the CPU. L40S nodes have 4–16 cores per GPU, so N ≤ 8.
+- **One log file per run**, not one interleaved stream. Also record GPU use, e.g. a background
+  `nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 15 > gpu.csv &`.
+- **A failed run must not stop the others**, and resubmitting must skip finished runs, so a
+  rerun redoes only what is missing.
+- **Set `h_rt` for the whole packed job**, not for one run, and keep it ≤ 12 h.
+- **Prepare on a login node first**:
+  - sync the environments (`uv sync`, and the `tl2` one), so that N processes never run
+    `uv sync` at once;
+  - download the models and datasets, so that N processes never download the same files at once.
+- **If a packed job runs out of GPU memory, lower N.** Packing doesn't change results, because
+  every process is independent.
+
+Starting points for N, per model: **GPT-2 8, Qwen2.5-0.5B 4, Gemma-2-2B 2, Llama-3.1-8B 1**
+(`PACKING` in `scripts/optim/configs.py`). These are first guesses. A test is running on IOI /
+GPT-2: 8 runs packed on one L40S against 1 run alone. Replace them with what it measures: time
+per run, mean GPU utilisation and peak memory.
 
 ## Branches and pull requests
 
