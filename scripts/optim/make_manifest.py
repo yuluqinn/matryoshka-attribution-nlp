@@ -39,10 +39,18 @@ def q(xs):
     return " ".join(shlex.quote(str(x)) for x in xs)
 
 
+def wandb_name(out, task, model):
+    """e.g. node-adam8_lr0.05-ioi_gpt2-s42 or muon-lr0.1_layer3-ioi_gpt2-s43: the run directory
+    in one string, so a wandb run maps straight back to its files."""
+    out = Path(out)
+    return f"{out.parent.parent.name}-{out.parent.name}-{task}_{model}-{out.name}"
+
+
 def node_job(task, model, arm_flags, lr, seed, out, extra=()):
     cmd = ("$PY scripts/mib/eval_mib.py "
            + q(["--model", model, "--task", task, *arm_flags, "--lr", C.fmt(lr), "--seed", seed,
-                *C.NODE_COMMON, *extra, "--output", out]))
+                *C.NODE_COMMON, *extra, "--wandb-name", wandb_name(out, task, model),
+                "--output", out]))
     return model, (C.ENV[model], str(C.ROOT), f"{out}/{task}_{model}_validation.pkl", cmd)
 
 

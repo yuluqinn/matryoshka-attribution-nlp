@@ -36,11 +36,18 @@ MIB_PCTS = (0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0)
 COMPARE_PCTS = (0.01, 0.02, 0.05, 0.1, 0.2)
 SNAPSHOT_EVERY = 50
 
+# wandb: every run logs to this project, under the submitting user's default entity (set
+# WANDB_ENTITY to use a shared team instead). launch/array.qsub switches WANDB_MODE to online
+# when the account has credentials (~/.netrc or WANDB_API_KEY). Otherwise runs log offline into
+# $WANDB_DIR, to upload later with `wandb sync`. The run directory stays the record of results;
+# wandb is for watching runs and browsing them.
+WANDB_PROJECT = "MAttr-opt"           # yuqi-tu-boston-universiry/MAttr-opt for Yuqi's default entity
+
 # The paper's headline node recipe (README.md): soft top-k forward, uniform k, 500 steps,
-# train on train, evaluate on validation. wandb is off; the run directory is the record.
+# train on train, evaluate on validation.
 NODE_COMMON = ["--steps", "500", "--k-schedule", "uniform", "--masking", "topk", "--mode", "iso",
                "--include-input", "--train-split", "train", "--split", "validation",
-               "--no-wandb", "--snapshot-every", str(SNAPSHOT_EVERY)]
+               "--wandb-project", WANDB_PROJECT, "--snapshot-every", str(SNAPSHOT_EVERY)]
 
 ARMS = {
     "sgd":   {"flags": ["--optimizer", "sgd"],                        "lr_grid": [1.0, 3.0, 10.0]},
@@ -75,7 +82,7 @@ BASELINE_CELL = {
 H2_COMMON = ["--model", "llama3", "--dataset", "arith", "--task", "addition", "--nodes", "mlp",
              "--method", "mattr", "--variant", "topk", "--k-schedule", "uniform", "--mode", "iso",
              "--loss", "logit_diff", "--train-batch-size", "1", "--steps", "2000",
-             "--eval-examples", "100", "--log-grad-stats", "100", "--no-wandb"]
+             "--eval-examples", "100", "--log-grad-stats", "100", "--wandb-project", WANDB_PROJECT]
 H2_ARMS = {
     "sgd":   {"flags": ["--optimizer", "sgd"],                        "lr_grid": [0.3, 1.0, 3.0]},
     "adam8": {"flags": ["--optimizer", "adam", "--adam-eps", "1e-8"], "lr_grid": [0.05, 0.5]},

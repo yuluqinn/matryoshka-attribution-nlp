@@ -41,6 +41,10 @@ cd "$ROOT"
 # Jobs don't inherit the interactive shell: load modules, team caches and umask here.
 source /projectnb/cs599b1/projects/mattr-optim/env.sh
 command -v uv > /dev/null || { echo "uv is not on PATH after sourcing env.sh"; exit 1; }
+# env.sh sets WANDB_MODE=offline. When this account has wandb credentials, log online so runs
+# appear live. Without credentials, stay offline: runs land in $WANDB_DIR, and
+# `wandb sync $WANDB_DIR/wandb/offline-run-*` uploads them later.
+if [ -n "${WANDB_API_KEY:-}" ] || grep -qs 'api.wandb.ai' "$HOME/.netrc"; then export WANDB_MODE=online; fi
 export TOKENIZERS_PARALLELISM=false
 SLOTS=${NSLOTS:-$PAR}
 export OMP_NUM_THREADS=$(( SLOTS / PAR > 0 ? SLOTS / PAR : 1 ))
@@ -54,7 +58,7 @@ LOGDIR="$LOGROOT/$(basename "$MANIFEST" .tsv)"
 mkdir -p "$LOGDIR"
 
 echo "[task $TASK] lines $FIRST-$LAST of $MANIFEST  PAR=$PAR  threads/run=$OMP_NUM_THREADS" \
-     " host=$(hostname)  commit=$(git -C "$ROOT" rev-parse --short HEAD)"
+     " wandb=$WANDB_MODE  host=$(hostname)  commit=$(git -C "$ROOT" rev-parse --short HEAD)"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2> /dev/null || true
 nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv,noheader -l 15 \
     > "$LOGDIR/task$TASK.gpu.csv" 2> /dev/null &
