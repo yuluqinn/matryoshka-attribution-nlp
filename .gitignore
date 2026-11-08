@@ -9,8 +9,10 @@ deps/MIB-circuit-track/
 deps/arithmetic-wild/
 # per-group uv environments (pyproject.toml [dependency-groups]: lm -> .venv, vit -> .venv-vit, tl2 -> .venv-tl2)
 .venv*/
-results/
-logs/
+# results and logs are symlinks into /projectnb/cs599b1/projects/mattr-optim (collaborate.md);
+# no trailing slash so the symlinks themselves are ignored, not only real directories
+results
+logs
 logs_*/
 plots/*
 !plots/*.py
