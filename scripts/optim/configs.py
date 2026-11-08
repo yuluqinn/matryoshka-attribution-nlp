@@ -105,15 +105,26 @@ ENV = {"gpt2": "lm", "qwen2.5": "lm", "gemma2": "tl2", "llama3": "lm"}
 # queues; checked with `qgpus -v` on 2026-11-07). It has 48 GB and compute capability 8.9, so every
 # model here fits. Avoid V100: the lm env's torch is built for CUDA 13, which dropped Volta.
 GPU_TYPE = "L40S"
-# Packing: one SGE array task runs `pack` manifest lines on its one GPU, `par` at a time (a new line
-# starts as soon as one finishes). A GPT-2 node run trains at batch size 1 and leaves the GPU mostly
-# idle, so several processes can share it. L40S nodes have 4-16 cores per GPU and each run gets one
-# core (`-pe omp par`). h_rt covers the whole task, all of its lines, and must stay <= 12 h (the
-# *-pub queue limit). These are first guesses: replace them with the timings and the GPU use that
-# the pilot logs (logs/optim/<manifest>/task<i>.gpu.csv).
-PACKING = {"gpt2":    {"pack": 8, "par": 8, "h_rt": "02:00:00"},
-           "qwen2.5": {"pack": 4, "par": 4, "h_rt": "04:00:00"},
-           "gemma2":  {"pack": 2, "par": 2, "h_rt": "08:00:00"},
+# Packing: one SGE array task runs `pack` manifest lines on its one GPU, one after another
+# (`par` = 1), so the runs share one queue wait instead of each waiting on its own.
+#
+# Why not several at once. The 2026-11-07 packing test (jobs 8511761 / 8511762, IOI / GPT-2 on
+# L40S) found two things:
+#   - SCC GPUs are in Exclusive_Process compute mode. Only one process can hold the GPU, and a
+#     second one fails at once with "CUDA-capable device(s) is/are busy or unavailable".
+#   - A GPT-2 run is evaluation-bound anyway: about 1 min of start-up, 10 s of training (500 steps
+#     at 52 steps/s), then about 10 min of MIB evaluation (10 sizes x 10000 validation examples).
+#     During evaluation the GPU is about 94% busy and the run uses about 5 GB.
+# Concurrency would need NVIDIA MPS (nvidia-cuda-mps-control is on the nodes) and would gain
+# little while evaluation fills the GPU. array.qsub forces par = 1 when the GPU is
+# Exclusive_Process, so a larger par here cannot fail.
+#
+# h_rt covers the whole task (all of its lines) and must stay <= 12 h (the *-pub queue limit).
+# GPT-2 is measured at about 12 min per run. The other models are guesses: update them from
+# their first task logs.
+PACKING = {"gpt2":    {"pack": 4, "par": 1, "h_rt": "02:00:00"},
+           "qwen2.5": {"pack": 2, "par": 1, "h_rt": "04:00:00"},
+           "gemma2":  {"pack": 1, "par": 1, "h_rt": "06:00:00"},
            "llama3":  {"pack": 1, "par": 1, "h_rt": "06:00:00"}}
 
 

@@ -9,9 +9,11 @@
 #
 # PACKING. Array task i runs manifest lines (i-1)*PACK+1 .. i*PACK on its one GPU, at most PAR at
 # a time, and starts the next line as soon as one finishes. PACK=PAR=1 (the default) is one run
-# per task. Each run gets NSLOTS/PAR CPU threads. Lines whose done-glob already matches are
-# skipped, so resubmitting the whole array only reruns missing or failed lines. One failing line
-# does not stop the others; the task exits non-zero if any line failed.
+# per task. Each run gets NSLOTS/PAR CPU threads. On SCC every GPU is Exclusive_Process, so a
+# second process on the same GPU fails at once; this script detects that and sets PAR=1, which
+# runs the lines one after another (configs.PACKING has the measurements). Lines whose done-glob
+# already matches are skipped, so resubmitting the whole array only reruns missing or failed
+# lines. One failing line does not stop the others; the task exits non-zero if any line failed.
 #
 # LOGS (under $LOGROOT, default logs/optim/, which is a symlink into the team directory):
 #   <job name>.o<job id>.<task>         this task: which lines started, finished or failed
@@ -57,10 +59,21 @@ if [ "$FIRST" -gt "$NLINES" ]; then echo "task $TASK has no lines (the manifest 
 LOGDIR="$LOGROOT/$(basename "$MANIFEST" .tsv)"
 mkdir -p "$LOGDIR"
 
+# nvidia-smi ignores CUDA_VISIBLE_DEVICES and lists every GPU on the node, other users' too,
+# so ask about the one SGE gave this task.
+GPU_SEL=()
+[ -n "${CUDA_VISIBLE_DEVICES:-}" ] && GPU_SEL=(-i "$CUDA_VISIBLE_DEVICES")
+MODE=$(nvidia-smi "${GPU_SEL[@]}" --query-gpu=compute_mode --format=csv,noheader 2> /dev/null | head -1)
+# SCC GPUs are Exclusive_Process: a second process on the same GPU fails at once. Run one at a time.
+if [ "$PAR" -gt 1 ] && [ "$MODE" = "Exclusive_Process" ]; then
+  echo "[warn]  GPU is Exclusive_Process: running the lines one at a time (PAR $PAR -> 1)"
+  PAR=1
+  export OMP_NUM_THREADS=$SLOTS MKL_NUM_THREADS=$SLOTS
+fi
 echo "[task $TASK] lines $FIRST-$LAST of $MANIFEST  PAR=$PAR  threads/run=$OMP_NUM_THREADS" \
      " wandb=$WANDB_MODE  host=$(hostname)  commit=$(git -C "$ROOT" rev-parse --short HEAD)"
-nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2> /dev/null || true
-nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv,noheader -l 15 \
+nvidia-smi "${GPU_SEL[@]}" --query-gpu=name,memory.total,driver_version,compute_mode --format=csv,noheader 2> /dev/null || true
+nvidia-smi "${GPU_SEL[@]}" --query-gpu=timestamp,utilization.gpu,memory.used --format=csv,noheader -l 15 \
     > "$LOGDIR/task$TASK.gpu.csv" 2> /dev/null &
 MON=$!
 

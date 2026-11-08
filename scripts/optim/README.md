@@ -47,12 +47,21 @@ logs/optim/          also a symlink: SGE task logs, <manifest>/line<NNN>.log per
   nodes and the 12-hour `*-pub` queues, 48 GB each, which is enough for every model here. Don't
   use V100s, even though `academic-gpu` offers them: the `lm` environment's torch is built for
   CUDA 13, which dropped that architecture.
-- **Packing.** A GPT-2 node run trains at batch size 1, so one process leaves the GPU mostly
-  idle. Each SGE array task therefore runs `pack` manifest lines, `par` at a time, on its one GPU,
-  and starts the next line as soon as one finishes (`configs.PACKING`: 8 at a time for GPT-2,
-  4 for Qwen, 2 for Gemma, 1 for Llama). Each run gets one CPU core. Every task logs
-  `nvidia-smi` samples to `logs/optim/<manifest>/task<i>.gpu.csv`, and its log ends with the
-  mean utilisation and peak memory. Use the pilot's numbers to tune `pack`, `par` and `h_rt`.
+- **Packing = several runs per task, one after another.** Each SGE array task runs `pack`
+  manifest lines on its one GPU (`configs.PACKING`: 4 for GPT-2, 2 for Qwen, 1 for Gemma and
+  Llama), so those runs share one queue wait. They do *not* run at the same time. The packing
+  test of 2026-11-07 (IOI / GPT-2) found:
+  - **SCC GPUs are `Exclusive_Process`.** A second process on the same GPU fails immediately
+    with "CUDA-capable device(s) is/are busy or unavailable" (7 of 8 packed runs died this way).
+    `array.qsub` now detects the mode and falls back to one run at a time.
+  - **Runs are evaluation-bound.** One GPT-2 run is about 1 min of start-up, 10 s of training
+    (500 steps) and about 10 min of MIB evaluation (10 sizes x 10000 validation examples). During
+    evaluation the GPU is about 94% busy and the run uses about 5 GB, so running several at once
+    would gain little even with NVIDIA MPS.
+
+  Every task logs `nvidia-smi` samples for its own GPU to
+  `logs/optim/<manifest>/task<i>.gpu.csv`, and its log ends with the mean utilisation and peak
+  memory. Use them to set `pack` and `h_rt` for the larger models.
 - One failing run does not stop the others in its task. Resubmitting the same array reruns only
   the lines whose output is missing.
 
@@ -127,7 +136,7 @@ Checks:
 - [ ] The Qwen and Gemma runs (20 steps) finish. The Gemma run proves the `tl2` environment works.
 - [ ] The I x G baseline writes `baselines/circuits/EAP_patching_node/ioi_gpt2/importances.json`.
 
-### Phase 2: pilot, seed variance (11 runs in 2 packed tasks)
+### Phase 2: pilot, seed variance (11 runs in 3 tasks)
 
 The first real result, and the yardstick for H1: Adam (the paper's headline arm) on IOI / GPT-2
 with 10 seeds, plus a rerun of seed 42. SGD is left out on purpose, so that the equivalence
@@ -233,16 +242,16 @@ relying on it.
 
 ## Compute budget
 
-Runs, and the SGE tasks they pack into with the default `PACKING`:
+Runs, and the SGE tasks they pack into with the default `PACKING` (runs inside a task go one after another). A GPT-2 run takes about 12 min on an L40S, so the GPT-2 part of the pilot is about 3 tasks x 45 min:
 
 | Phase | Runs | GPT-2 | Qwen | Gemma (tl2) | Llama | SGE tasks |
 |---|---|---|---|---|---|---|
-| smoke | 8 | 6 | 1 | 1 | – | 3 |
-| pilot | 11 | 11 | – | – | – | 2 |
-| lr | 54 | 9 | 18 | 27 | – | 2 + 5 + 14 |
-| main | 90 (68 new after pilot + lr) | 15 | 30 | 45 | – | 2 + 8 + 23 |
-| baselines | 12 | 2 | 4 | 6 | – | 1 + 1 + 3 |
-| h3lr + h3 | 39 | 39 | – | – | – | 1 + 5 |
+| smoke | 8 | 6 | 1 | 1 | – | 4 |
+| pilot | 11 | 11 | – | – | – | 3 |
+| lr | 54 | 9 | 18 | 27 | – | 3 + 9 + 27 |
+| main | 90 (68 new after pilot + lr) | 15 | 30 | 45 | – | 4 + 15 + 45 |
+| baselines | 12 | 2 | 4 | 6 | – | 1 + 2 + 6 |
+| h3lr + h3 | 39 | 39 | – | – | – | 1 + 9 |
 | h2lr + h2 | 23 | – | – | – | 23 | 23 |
 
 Half of all H1 runs are Gemma, so Gemma's smoke timing decides the schedule. `make_manifest.py`
@@ -261,11 +270,9 @@ submits with `-tc 8` (at most 8 tasks at once); please keep it low on a shared c
   numbers stop reproducing.
 - **GPU nondeterminism.** If the pilot's rerun is not exactly 1.00, every overlap has a ceiling
   below 1. Report that ceiling next to `W`.
-- **The eval_mib additions have only been tested on CPU so far** (unit tests and syntax). The
-  smoke phase is their first real run. Check that the snapshot files appear and that the Muon
-  log line prints the right layers x heads shape.
-- **Packing is untested on a GPU.** On the login node it ran fake lines correctly (parallelism,
-  skips, failures, both environments). The first GPU task shows whether 8 GPT-2 runs fit on one
-  card and how much faster they are.
-- The SGE resource names (`-P cs599b1`, `gpus`, `gpu_type`) follow SCC's documentation and its
-  `qconf -sc` listing, but have not been tried on this project yet. Watch the first submission.
+- **Muon has only been tested on CPU** (unit tests). The `--snapshot-every` path, wandb logging
+  and the SGE request (`-P cs599b1 -l gpus=1 -l gpu_type=L40S`) worked on GPU in the packing
+  test. The smoke phase is Muon's first GPU run: check that its log line prints the right
+  layers x heads shape.
+- **Never run two GPU processes in one task on SCC.** The GPUs are `Exclusive_Process`.
+  `array.qsub` guards against it; a hand-written script has to do the same.
