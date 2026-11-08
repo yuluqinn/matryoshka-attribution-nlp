@@ -45,24 +45,24 @@ results/optim/       results is a symlink into the team directory (collaborate.m
 logs/optim/          also a symlink: SGE task logs, <manifest>/line<NNN>.log per run, GPU samples
 ```
 
-## Cluster: one GPU type, several runs per GPU
+## Cluster: one GPU type, one run at a time
 
 - **Every job runs on an L40S** (`configs.GPU_TYPE`), so runs never differ by hardware. On
   2026-11-07 it was the largest pool this project can reach: about 110 cards across the shared
-  nodes and the 12-hour `*-pub` queues, 48 GB each, which is enough for every model here. Don't
-  use V100s, even though `academic-gpu` offers them: the `lm` environment's torch is built for
-  CUDA 13, which dropped that architecture.
+  nodes and the 12-hour `*-pub` queues, 48 GB each, which is enough for every model here. V100s
+  (`academic-gpu`) also run the cu126 torch that `pyproject.toml` pins, but they are slower, and
+  compared runs should share one GPU model.
 - **Packing = several runs per task, one after another.** Each SGE array task runs `pack`
   manifest lines on its one GPU (`configs.PACKING`: 4 for GPT-2, 2 for Qwen, 1 for Gemma and
-  Llama), so those runs share one queue wait. They do *not* run at the same time. The packing
-  test of 2026-11-07 (IOI / GPT-2) found:
+  Llama), so those runs share one queue wait. Runs never share a GPU. For more speed, spread the
+  runs over more tasks (`--pack` smaller), and so over more GPUs. The packing test of 2026-11-07
+  (IOI / GPT-2) is why:
   - **SCC GPUs are `Exclusive_Process`.** A second process on the same GPU fails immediately
-    with "CUDA-capable device(s) is/are busy or unavailable" (7 of 8 packed runs died this way).
-    `array.qsub` now detects the mode and falls back to one run at a time.
+    with "CUDA-capable device(s) is/are busy or unavailable" (7 of 8 runs started side by side
+    died this way).
   - **Runs are evaluation-bound.** One GPT-2 run is about 1 min of start-up, 10 s of training
     (500 steps) and about 10 min of MIB evaluation (10 sizes x 10000 validation examples). During
-    evaluation the GPU is about 94% busy and the run uses about 5 GB, so running several at once
-    would gain little even with NVIDIA MPS.
+    evaluation the GPU is about 94% busy and the run uses about 5 GB.
 
   Every task logs `nvidia-smi` samples for its own GPU to
   `logs/optim/<manifest>/task<i>.gpu.csv`, and its log ends with the mean utilisation and peak
@@ -82,7 +82,7 @@ looking at the main results. The pilot (Phase 2) is what they should be calibrat
 | Seeds | 42–46 (the pilot uses 42–51) | A seed changes data order and k draws; the scores always start at zero |
 | Learning rate | per arm, the grid value with the best mean **validation CPR** over the 6 cells (seed 42). Starting values are the paper's (SGD 3.0, Adam 0.05) | one lr per optimizer, as in the paper |
 | Circuit sizes | 1, 2, 5, 10, 20% of nodes, using MIB's rule `int(pct × n_scored)` | see the table below |
-| Input node | **excluded** from compared circuits (`--include-input` keeps it) | it is in nearly every circuit, and GPT-2's 1% circuit is the input node alone |
+| Input node | **excluded** from compared circuits (`--include-input` keeps it) | the input node is the embeddings, not a mechanism component. In the first GPT-2 runs it ranked 5th-7th, so circuits of up to 5 nodes don't contain it; MIB then patches the input too, and faithfulness at 1-2% is exactly 0 |
 | Cross-optimizer pairs | **different seeds only** | same-seed runs share data and k draws, which would favour cross pairs. Paired results are reported separately |
 | Performance gate | both arms' mean validation faithfulness ≥ 0.5, and differing by ≤ 0.1 at that size | proposal: compare only comparably performing circuits |
 | Equivalence | 90% bootstrap CI of the gap inside ±0.1 Jaccard (TOST, α = 0.05); 10k resamples over runs. Set the margin from the pilot's seed-to-seed spread, before running SGD | proposal's "CI within a margin" |
@@ -114,7 +114,9 @@ qstat -u $USER                                                 # SGE queue
 ### Phase 0: one-time setup (each of us)
 
 1. Follow `collaborate.md` → "Setup on SCC": source `env.sh`, link `results` and `logs` into
-   the team directory, then run `bash scripts/setup.sh`.
+   the team directory, `cp local.env.example local.env` and set `WANDB_PROJECT` /
+   `WANDB_ENTITY` in it, then run `bash scripts/setup.sh`. `array.qsub` loads its clone's
+   `local.env` whatever the clone is called.
 2. Sync both environments **on a login node**, so that array tasks never run `uv sync` at the
    same time (they run with `--no-sync`):
    ```bash
@@ -279,5 +281,5 @@ submits with `-tc 8` (at most 8 tasks at once); please keep it low on a shared c
   and the SGE request (`-P cs599b1 -l gpus=1 -l gpu_type=L40S`) worked on GPU in the packing
   test. The smoke phase is Muon's first GPU run: check that its log line prints the right
   layers x heads shape.
-- **Never run two GPU processes in one task on SCC.** The GPUs are `Exclusive_Process`.
-  `array.qsub` guards against it; a hand-written script has to do the same.
+- **Never run two GPU processes on one GPU on SCC.** The GPUs are `Exclusive_Process`, so the
+  second one dies at start. `array.qsub` runs its lines one after another.

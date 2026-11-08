@@ -2,34 +2,36 @@
 # SGE array runner for the optimizer-robustness manifests (scripts/optim/make_manifest.py).
 # Submit from the REPO ROOT with the qsub line that make_manifest.py prints, e.g.
 #
-#   qsub -N optim-pilot-gpt2 -t 1-2 -tc 8 -pe omp 8 -l gpu_type=L40S -l h_rt=02:00:00 \
-#        -v PACK=8,PAR=8 scripts/optim/launch/array.qsub results/optim/manifests/pilot.gpt2.tsv
+#   qsub -N optim-pilot-gpt2 -t 1-3 -tc 8 -l gpu_type=L40S -l h_rt=02:00:00 -v PACK=4 \
+#        scripts/optim/launch/array.qsub results/optim/manifests/pilot.gpt2.tsv
 #
 # Options on the qsub command line override the defaults below.
 #
-# PACKING. Array task i runs manifest lines (i-1)*PACK+1 .. i*PACK on its one GPU, at most PAR at
-# a time, and starts the next line as soon as one finishes. PACK=PAR=1 (the default) is one run
-# per task. Each run gets NSLOTS/PAR CPU threads. On SCC every GPU is Exclusive_Process, so a
-# second process on the same GPU fails at once; this script detects that and sets PAR=1, which
-# runs the lines one after another (configs.PACKING has the measurements). Lines whose done-glob
-# already matches are skipped, so resubmitting the whole array only reruns missing or failed
-# lines. One failing line does not stop the others; the task exits non-zero if any line failed.
+# Array task i runs manifest lines (i-1)*PACK+1 .. i*PACK on its one GPU, ONE AFTER ANOTHER
+# (PACK=1, the default, is one run per task). Runs never share a GPU: SCC GPUs are
+# Exclusive_Process, so a second process on the same GPU fails at once (configs.PACKING records
+# the measurements). Lines whose done-glob already matches are skipped, so resubmitting the
+# whole array only reruns missing or failed lines. A failing line does not stop the later ones;
+# the task exits non-zero if any line failed.
 #
-# LOGS (under $LOGROOT, default logs/optim/, which is a symlink into the team directory):
-#   <job name>.o<job id>.<task>         this task: which lines started, finished or failed
-#   <manifest>/line<NNN>.log            one file per manifest line: the run's own output
-#   <manifest>/task<i>.gpu.csv          nvidia-smi every 15 s: GPU utilisation and memory
+# LOGS (under $LOGROOT, default logs/optim/, a symlink into the team directory):
+#   <job name>.o<job id>.<task>    this task: which lines started, finished or failed
+#   <manifest>/line<NNN>.log       one file per manifest line: the run's own output
+#   <manifest>/task<i>.gpu.csv     nvidia-smi every 15 s for this task's GPU: utilisation, memory
 #
 # RESULTS TABLE: after each successful line, record_run.py adds (or replaces) that run's row in
 # results/optim/circuits.csv: config, performance and the component set at every k.
 #
+# ENVIRONMENT: the team env.sh loads modules, caches and umask, then this clone's local.env
+# (WANDB_PROJECT / WANDB_ENTITY / HF token; template local.env.example). The manifest commands
+# end with --wandb-project "$WANDB_PROJECT", so each person's runs land in their own project.
+#
 # Manifest line: env <TAB> cwd <TAB> done-glob <TAB> command. The command refers to $PY, which
 # is set here from env (lm | tl2). Before the first submission, sync both environments on a
-# login node so array tasks never run `uv sync` at the same time (they use --no-sync).
+# login node, so array tasks never run `uv sync` at the same time (they use --no-sync).
 #$ -P cs599b1
 #$ -l gpus=1
 #$ -l gpu_type=L40S
-#$ -pe omp 1
 #$ -j y
 #$ -o logs/optim/
 #$ -cwd
@@ -37,24 +39,20 @@ set -uo pipefail
 
 MANIFEST=$1
 PACK=${PACK:-1}
-PAR=${PAR:-1}
 TASK=${SGE_TASK_ID:-1}
 ROOT=${SGE_O_WORKDIR:-$(pwd)}
 LOGROOT=${LOGROOT:-$ROOT/logs/optim}
 cd "$ROOT"
 
-# Jobs don't inherit the interactive shell: load modules, team caches and umask here.
+# Jobs don't inherit the interactive shell. env.sh's default local.env path assumes the clone
+# is called matryoshka-attribution-nlp, so name this clone's file explicitly.
+export MATTR_LOCAL_ENV=${MATTR_LOCAL_ENV:-$ROOT/local.env}
 source /projectnb/cs599b1/projects/mattr-optim/env.sh
 command -v uv > /dev/null || { echo "uv is not on PATH after sourcing env.sh"; exit 1; }
-# env.sh sets WANDB_MODE=offline. When this account has wandb credentials, log online so runs
-# appear live. Without credentials, stay offline: runs land in $WANDB_DIR, and
-# `wandb sync $WANDB_DIR/wandb/offline-run-*` uploads them later.
-if [ -n "${WANDB_API_KEY:-}" ] || grep -qs 'api.wandb.ai' "$HOME/.netrc"; then export WANDB_MODE=online; fi
+[ -f "$MATTR_LOCAL_ENV" ] || echo "[warn]  no $MATTR_LOCAL_ENV: WANDB_PROJECT is unset (cp local.env.example local.env)"
 export TOKENIZERS_PARALLELISM=false
 export MATTR_COMMIT=$(git -C "$ROOT" rev-parse --short HEAD)   # stamped into circuits.csv rows
-SLOTS=${NSLOTS:-$PAR}
-export OMP_NUM_THREADS=$(( SLOTS / PAR > 0 ? SLOTS / PAR : 1 ))
-export MKL_NUM_THREADS=$OMP_NUM_THREADS
+export OMP_NUM_THREADS=${NSLOTS:-1} MKL_NUM_THREADS=${NSLOTS:-1}
 
 NLINES=$(grep -c '' "$MANIFEST")
 FIRST=$(( (TASK - 1) * PACK + 1 ))
@@ -67,63 +65,47 @@ mkdir -p "$LOGDIR"
 # so ask about the one SGE gave this task.
 GPU_SEL=()
 [ -n "${CUDA_VISIBLE_DEVICES:-}" ] && GPU_SEL=(-i "$CUDA_VISIBLE_DEVICES")
-MODE=$(nvidia-smi "${GPU_SEL[@]}" --query-gpu=compute_mode --format=csv,noheader 2> /dev/null | head -1)
-# SCC GPUs are Exclusive_Process: a second process on the same GPU fails at once. Run one at a time.
-if [ "$PAR" -gt 1 ] && [ "$MODE" = "Exclusive_Process" ]; then
-  echo "[warn]  GPU is Exclusive_Process: running the lines one at a time (PAR $PAR -> 1)"
-  PAR=1
-  export OMP_NUM_THREADS=$SLOTS MKL_NUM_THREADS=$SLOTS
-fi
-echo "[task $TASK] lines $FIRST-$LAST of $MANIFEST  PAR=$PAR  threads/run=$OMP_NUM_THREADS" \
-     " wandb=$WANDB_MODE  host=$(hostname)  commit=$(git -C "$ROOT" rev-parse --short HEAD)"
+echo "[task $TASK] lines $FIRST-$LAST of $MANIFEST  wandb=${WANDB_PROJECT:-<no project>}" \
+     " host=$(hostname)  commit=$MATTR_COMMIT"
 nvidia-smi "${GPU_SEL[@]}" --query-gpu=name,memory.total,driver_version,compute_mode --format=csv,noheader 2> /dev/null || true
 nvidia-smi "${GPU_SEL[@]}" --query-gpu=timestamp,utilization.gpu,memory.used --format=csv,noheader -l 15 \
     > "$LOGDIR/task$TASK.gpu.csv" 2> /dev/null &
 MON=$!
 
-run_line() {   # $1 = manifest line number
+run_line() {   # $1 = manifest line number; returns the run's exit code
   local n=$1 line env cwd done cmd log t0 rc PY
   line=$(sed -n "${n}p" "$MANIFEST")
   IFS=$'\t' read -r env cwd done cmd <<< "$line"
-  if compgen -G "$done" > /dev/null; then
-    echo "[skip]  line $n: already done"; echo 0 > "$LOGDIR/line$n.rc"; return 0
-  fi
+  if compgen -G "$done" > /dev/null; then echo "[skip]  line $n: already done"; return 0; fi
   case "$env" in
     lm)  PY="uv run --project $ROOT --no-sync python" ;;
     tl2) PY="env UV_PROJECT_ENVIRONMENT=$ROOT/.venv-tl2 uv run --project $ROOT --no-sync --no-default-groups --group tl2 python" ;;
-    *)   echo "[FAIL]  line $n: unknown env '$env'"; echo 2 > "$LOGDIR/line$n.rc"; return 2 ;;
+    *)   echo "[FAIL]  line $n: unknown env '$env'"; return 2 ;;
   esac
   log=$(printf "%s/line%03d.log" "$LOGDIR" "$n")
   t0=$(date +%s)
   echo "[start] line $n -> $log"
   ( cd "$cwd" && echo "$cmd" && eval "$cmd" ) > "$log" 2>&1
   rc=$?
-  if [ "$rc" -eq 0 ]; then   # one row per run in results/optim/circuits.csv (record_run.py)
-    for d in $(compgen -G "$done"); do
+  if [ "$rc" -eq 0 ]; then
+    for d in $(compgen -G "$done"); do   # one row per run in results/optim/circuits.csv
       uv run --project "$ROOT" --no-sync python "$ROOT/scripts/optim/record_run.py" "$(dirname "$d")" >> "$log" 2>&1 \
         || echo "[warn]  line $n: ran fine but was not recorded in circuits.csv (see $log)"
     done
+    echo "[done]  line $n in $(( $(date +%s) - t0 ))s"
+  else
+    echo "[FAIL]  line $n rc=$rc after $(( $(date +%s) - t0 ))s (see $log)"
   fi
-  echo "$rc" > "$LOGDIR/line$n.rc"
-  if [ "$rc" -eq 0 ]; then echo "[done]  line $n in $(( $(date +%s) - t0 ))s"
-  else echo "[FAIL]  line $n rc=$rc after $(( $(date +%s) - t0 ))s (see $log)"; fi
   return "$rc"
 }
 
 T0=$(date +%s)
-PIDS=()
-for n in $(seq "$FIRST" "$LAST"); do
-  while [ "$(jobs -rp | grep -cvx "$MON")" -ge "$PAR" ]; do wait -n; done
-  run_line "$n" &
-  PIDS+=($!)
-done
-wait "${PIDS[@]}"
-kill "$MON" 2> /dev/null
-
 FAILS=0
 for n in $(seq "$FIRST" "$LAST"); do
-  [ "$(cat "$LOGDIR/line$n.rc" 2> /dev/null || echo 1)" = 0 ] || FAILS=$(( FAILS + 1 ))
+  run_line "$n" || FAILS=$(( FAILS + 1 ))
 done
+kill "$MON" 2> /dev/null
+
 awk -F', ' '{u = $2; sub(/ %/, "", u); m = $3; sub(/ MiB/, "", m); s += u; k++; if (m + 0 > mx) mx = m + 0}
             END {if (k) printf "[gpu]   mean utilisation %.0f%%, peak memory %d MiB (%d samples)\n", s / k, mx, k}' \
     "$LOGDIR/task$TASK.gpu.csv" 2> /dev/null

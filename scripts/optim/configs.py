@@ -36,18 +36,19 @@ MIB_PCTS = (0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0)
 COMPARE_PCTS = (0.01, 0.02, 0.05, 0.1, 0.2)
 SNAPSHOT_EVERY = 50
 
-# wandb: every run logs to this project, under the submitting user's default entity (set
-# WANDB_ENTITY to use a shared team instead). launch/array.qsub switches WANDB_MODE to online
-# when the account has credentials (~/.netrc or WANDB_API_KEY). Otherwise runs log offline into
-# $WANDB_DIR, to upload later with `wandb sync`. The run directory stays the record of results;
-# wandb is for watching runs and browsing them.
-WANDB_PROJECT = "MAttr-opt"           # yuqi-tu-boston-universiry/MAttr-opt for Yuqi's default entity
+# wandb, following collaborate.md: each person's project and entity come from their own
+# local.env (WANDB_PROJECT, WANDB_ENTITY; Yuqi's is yuqi-tu-boston-universiry/MAttr-opt).
+# These words go into each manifest command unquoted, so the job's shell expands them after
+# env.sh has loaded local.env. Without a local.env the scripts fall back to their per-dataset
+# project (l2a-mib / l2a-arith). The run directory stays the record of results; wandb is for
+# watching runs and browsing them.
+WANDB_ARGS = '--wandb-project "$WANDB_PROJECT" ${WANDB_ENTITY:+--wandb-entity "$WANDB_ENTITY"}'
 
 # The paper's headline node recipe (README.md): soft top-k forward, uniform k, 500 steps,
 # train on train, evaluate on validation.
 NODE_COMMON = ["--steps", "500", "--k-schedule", "uniform", "--masking", "topk", "--mode", "iso",
                "--include-input", "--train-split", "train", "--split", "validation",
-               "--wandb-project", WANDB_PROJECT, "--snapshot-every", str(SNAPSHOT_EVERY)]
+               "--snapshot-every", str(SNAPSHOT_EVERY)]
 
 ARMS = {
     "sgd":   {"flags": ["--optimizer", "sgd"],                        "lr_grid": [1.0, 3.0, 10.0]},
@@ -82,7 +83,7 @@ BASELINE_CELL = {
 H2_COMMON = ["--model", "llama3", "--dataset", "arith", "--task", "addition", "--nodes", "mlp",
              "--method", "mattr", "--variant", "topk", "--k-schedule", "uniform", "--mode", "iso",
              "--loss", "logit_diff", "--train-batch-size", "1", "--steps", "2000",
-             "--eval-examples", "100", "--log-grad-stats", "100", "--wandb-project", WANDB_PROJECT]
+             "--eval-examples", "100", "--log-grad-stats", "100"]
 H2_ARMS = {
     "sgd":   {"flags": ["--optimizer", "sgd"],                        "lr_grid": [0.3, 1.0, 3.0]},
     "adam8": {"flags": ["--optimizer", "adam", "--adam-eps", "1e-8"], "lr_grid": [0.05, 0.5]},
@@ -103,29 +104,26 @@ ENV = {"gpt2": "lm", "qwen2.5": "lm", "gemma2": "tl2", "llama3": "lm"}
 # Every job asks for the same GPU model, so runs never differ by hardware. L40S is the largest
 # pool this project can reach on SCC (about 110 cards across the shared nodes and the 12 h *-pub
 # queues; checked with `qgpus -v` on 2026-11-07). It has 48 GB and compute capability 8.9, so every
-# model here fits. Avoid V100: the lm env's torch is built for CUDA 13, which dropped Volta.
+# model here fits. V100s run the cu126 torch that pyproject now pins (aab512e), but are slower;
+# requesting one model keeps every compared run on the same hardware.
 GPU_TYPE = "L40S"
-# Packing: one SGE array task runs `pack` manifest lines on its one GPU, one after another
-# (`par` = 1), so the runs share one queue wait instead of each waiting on its own.
-#
-# Why not several at once. The 2026-11-07 packing test (jobs 8511761 / 8511762, IOI / GPT-2 on
-# L40S) found two things:
-#   - SCC GPUs are in Exclusive_Process compute mode. Only one process can hold the GPU, and a
+# Packing: one SGE array task runs `pack` manifest lines on its one GPU, ONE AFTER ANOTHER, so
+# those runs share one queue wait. Runs never share a GPU. The 2026-11-07 packing test (jobs
+# 8511761 / 8511762, IOI / GPT-2 on L40S) found:
+#   - SCC GPUs are in Exclusive_Process compute mode. Only one process can hold a GPU, and a
 #     second one fails at once with "CUDA-capable device(s) is/are busy or unavailable".
 #   - A GPT-2 run is evaluation-bound anyway: about 1 min of start-up, 10 s of training (500 steps
 #     at 52 steps/s), then about 10 min of MIB evaluation (10 sizes x 10000 validation examples).
 #     During evaluation the GPU is about 94% busy and the run uses about 5 GB.
-# Concurrency would need NVIDIA MPS (nvidia-cuda-mps-control is on the nodes) and would gain
-# little while evaluation fills the GPU. array.qsub forces par = 1 when the GPU is
-# Exclusive_Process, so a larger par here cannot fail.
+# For speed, spread runs over more tasks (a smaller pack), which means more GPUs at once.
 #
 # h_rt covers the whole task (all of its lines) and must stay <= 12 h (the *-pub queue limit).
-# GPT-2 is measured at about 12 min per run. The other models are guesses: update them from
+# GPT-2 is measured at about 12.5 min per run. The other models are guesses: update them from
 # their first task logs.
-PACKING = {"gpt2":    {"pack": 4, "par": 1, "h_rt": "02:00:00"},
-           "qwen2.5": {"pack": 2, "par": 1, "h_rt": "04:00:00"},
-           "gemma2":  {"pack": 1, "par": 1, "h_rt": "06:00:00"},
-           "llama3":  {"pack": 1, "par": 1, "h_rt": "06:00:00"}}
+PACKING = {"gpt2":    {"pack": 4, "h_rt": "02:00:00"},
+           "qwen2.5": {"pack": 2, "h_rt": "04:00:00"},
+           "gemma2":  {"pack": 1, "h_rt": "06:00:00"},
+           "llama3":  {"pack": 1, "h_rt": "06:00:00"}}
 
 
 def fmt(x):

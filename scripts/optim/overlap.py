@@ -7,7 +7,7 @@
 
 Circuits follow MIB's rule exactly: the top int(pct * n_scored) nodes by signed score
 (absolute=False, as in eval_mib.py), with the input node counted. Then, by default, the input
-node is removed before comparing (it is in nearly every circuit; --include-input keeps it).
+node (the embeddings) is removed before comparing; --include-input keeps it.
 Overlap is the Jaccard index of two such circuits.
 
 h1. For each cell, size and pair of arms (G, H):
@@ -430,8 +430,8 @@ def main():
     ap.add_argument("--ks", nargs="+", type=int, default=list(C.H2_KS))
     ap.add_argument("--include-input", action="store_true",
                     help="keep the input node in the compared circuits. By default it is dropped "
-                         "after selection: it is in nearly every circuit, so it inflates overlap, "
-                         "and at GPT-2's 1%% size (1 node) it is the whole circuit")
+                         "after selection: it is the embeddings, not a mechanism component, and "
+                         "whether it makes the cut moves faithfulness a lot at small sizes")
     ap.add_argument("--only", default="all", choices=["all", "heads", "mlps"],
                     help="rank only heads (or MLPs); circuit sizes are then fractions of that set")
     ap.add_argument("--n-boot", type=int, default=10000)

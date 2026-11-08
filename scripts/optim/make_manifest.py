@@ -6,9 +6,10 @@
 One manifest per (phase, model), because SGE array tasks share one resource request and the
 packing differs by model. They are written to $MATTR_OPTIM_RESULTS/manifests/<phase>.<model>.tsv.
 Each line is ``env <TAB> cwd <TAB> done-glob <TAB> command``. launch/array.qsub packs
-configs.PACKING[model]["pack"] lines into each array task and runs them `par` at a time on one
+configs.PACKING[model]["pack"] lines into each array task and runs them one after another on one
 GPU of type configs.GPU_TYPE. It skips lines whose done-glob already matches, so resubmitting a
-whole array only reruns what is missing. This script never submits anything itself.
+whole array only reruns what is missing. Commands end with configs.WANDB_ARGS, which the job's
+shell expands from the submitter's local.env. This script never submits anything itself.
 
 Phases (scripts/optim/README.md has the reasoning and order):
   smoke      pipeline + timing + determinism checks on small cells
@@ -50,7 +51,8 @@ def node_job(task, model, arm_flags, lr, seed, out, extra=()):
     cmd = ("$PY scripts/mib/eval_mib.py "
            + q(["--model", model, "--task", task, *arm_flags, "--lr", C.fmt(lr), "--seed", seed,
                 *C.NODE_COMMON, *extra, "--wandb-name", wandb_name(out, task, model),
-                "--output", out]))
+                "--output", out])
+           + " " + C.WANDB_ARGS)                  # unquoted on purpose: expanded in the job
     return model, (C.ENV[model], str(C.ROOT), f"{out}/{task}_{model}_validation.pkl", cmd)
 
 
@@ -69,7 +71,8 @@ def neuron_job(arm, lr, seed):
     out = C.neuron_dir(arm, lr, seed)
     cmd = ("$PY scripts/sva/eval_sva.py "
            + q([*C.H2_COMMON, *C.H2_ARMS[arm]["flags"], "--lr", C.fmt(lr), "--seed", seed,
-                "--output", out]))
+                "--output", out])
+           + " " + C.WANDB_ARGS)
     return "llama3", (C.ENV["llama3"], str(C.ROOT), f"{out}/addition_llama3_mlp_*.json", cmd)
 
 
@@ -161,7 +164,6 @@ def main():
     ap.add_argument("--status", action="store_true", help="report progress only; write nothing")
     ap.add_argument("--tc", type=int, default=8, help="max concurrent array tasks (qsub -tc)")
     ap.add_argument("--pack", type=int, default=None, help="override PACKING[model]['pack']")
-    ap.add_argument("--par", type=int, default=None, help="override PACKING[model]['par']")
     a = ap.parse_args()
 
     mdir = C.RESULTS / "manifests"
@@ -179,12 +181,13 @@ def main():
         path.write_text("".join("\t".join(l) + "\n" for l in lines))
         pk = C.PACKING[model]
         pack = a.pack or pk["pack"]
-        par = min(a.par or pk["par"], pack)
         n_tasks = math.ceil(len(lines) / pack)
-        print(f"# {path.name}: {len(lines)} runs in {n_tasks} task(s) of up to {pack}, "
-              f"{par} at a time; {n_done} already done")
-        print(f"qsub -N optim-{a.phase}-{model} -t 1-{n_tasks} -tc {a.tc} -pe omp {par} "
-              f"-l gpu_type={C.GPU_TYPE} -l h_rt={pk['h_rt']} -v PACK={pack},PAR={par} "
+        print(f"# {path.name}: {len(lines)} runs in {n_tasks} task(s) of up to {pack} "
+              f"(one after another); {n_done} already done")
+        if a.pack and a.pack > pk["pack"]:
+            print(f"# --pack {a.pack} > PACKING's {pk['pack']}: raise -l h_rt below to fit {a.pack} runs")
+        print(f"qsub -N optim-{a.phase}-{model} -t 1-{n_tasks} -tc {a.tc} "
+              f"-l gpu_type={C.GPU_TYPE} -l h_rt={pk['h_rt']} -v PACK={pack} "
               f"scripts/optim/launch/array.qsub {path}")
 
 
