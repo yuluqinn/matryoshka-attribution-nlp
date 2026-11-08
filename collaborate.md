@@ -52,7 +52,7 @@ export HF_DATASETS_CACHE=$HF_HOME/datasets
 export UV_CACHE_DIR=$MATTR_TEAM/uv_cache
 export UV_PYTHON_INSTALL_DIR=$MATTR_TEAM/uv_python
 export WANDB_DIR=$MATTR_TEAM/wandb
-export WANDB_PROJECT=mattr-optim
+# ... then sources <your clone>/local.env (per-person settings, see below)
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 umask 002
 ```
@@ -92,9 +92,11 @@ setfacl -R -m m::rwx /projectnb/cs599b1/projects/mattr-optim
 3. **Set up the repo:** `bash scripts/setup.sh`. It clones the pinned MIB fork into `deps/`, runs
    `uv sync` into `.venv/` and does a no-model smoke check. `uv` and Python 3.12 are SCC modules
    (`uv/0.7.3`, `python3/3.12.4`); `env.sh` loads them, nothing to install.
-4. **Gated models:** put `export HF_TOKEN=...` in your *own* `~/.bashrc`, never in `env.sh` (the
-   class can read it). The gemma-2-2b weights are already in the shared cache, so loading them
-   needs no token; you still need HF access to `google/gemma-2*` for anything not cached yet.
+4. **Per-person settings:** `cp local.env.example local.env` and fill in your wandb project /
+   entity and `HF_TOKEN`. `local.env` is gitignored and `env.sh` sources it last, in shells and in
+   qsub jobs alike, so launchers can pass `--wandb-project $WANDB_PROJECT`. Never put tokens in
+   `env.sh` (the class can read it). The gemma-2-2b weights are already in the shared cache, so
+   loading them needs no token; you still need HF access to `google/gemma-2*` for anything not cached.
 5. **Check it works:** `uv run python -m pytest tests`.
 6. **Check the GPU**, once, from a GPU node (`qrsh -P cs599b1 -l gpus=1 -l gpu_type=L40S -l h_rt=00:30:00`),
    in both environments:
@@ -127,10 +129,11 @@ launcher you need and wrap it in an SGE script like this:
 #$ -o logs/$JOB_NAME.$JOB_ID.log
 #$ -cwd                    # submit from the repo root
 set -euo pipefail
-source /projectnb/cs599b1/projects/mattr-optim/env.sh   # modules + cache paths; never rely on ~/.bashrc in a job
+source /projectnb/cs599b1/projects/mattr-optim/env.sh   # modules + cache paths + your local.env; never rely on ~/.bashrc in a job
 uv run python scripts/mib/eval_mib.py --model gpt2 --task ioi \
   --steps 500 --k-schedule uniform --masking topk --mode iso --lr 0.05 \
   --split validation --train-split train --include-input \
+  --wandb-project "$WANDB_PROJECT" ${WANDB_ENTITY:+--wandb-entity "$WANDB_ENTITY"} \
   --output results/mib_node_topk_uniform_lr05
 ```
 
@@ -248,9 +251,10 @@ repo. For each result, the PR (or the experiment log we keep) records:
 3. the **results directory** it wrote (always under `/projectnb/cs599b1/projects/mattr-optim/results/`),
 4. the environment group (`lm` / `tl2` / `vit`) and the seed.
 
-wandb logging is on by default in `eval_mib*.py` and `eval_sva.py`. Our project is **`mattr-optim`**;
-the scripts default to a per-dataset project name, so pass `--wandb-project mattr-optim` on every
-run that counts. Log in once with `uv run wandb login`. Use `--no-wandb` for quick tests.
+wandb logging is on by default in `eval_mib*.py` and `eval_sva.py`. Each of us logs to our own
+project, set in `local.env`; the scripts default to a per-dataset project name, so every launcher
+passes `--wandb-project "$WANDB_PROJECT" ${WANDB_ENTITY:+--wandb-entity "$WANDB_ENTITY"}`.
+Log in once with `uv run wandb login`. Use `--no-wandb` for quick tests.
 
 ## Before you open a PR
 

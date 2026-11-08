@@ -27,3 +27,5 @@ data/vw/
 CLAUDE.md
 # personal AI-assistant instructions (collaborate.md -> AI coding assistants); each teammate keeps their own
 agent.md
+# per-person settings (wandb project/entity, HF_TOKEN); template in local.env.example
+local.env
