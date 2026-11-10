@@ -1,0 +1,99 @@
+# Pilot: how much does the training seed move the MAttr circuit?
+
+A snapshot, taken on 2026-11-10, of the seed-variance pilot for the optimizer-robustness study.
+It covers IOI / GPT-2 and IOI / Qwen-2.5-0.5B. In each cell, one optimizer setting is trained
+with 10 seeds, plus a second run of seed 42.
+
+- **Live copies.** The team directory holds the live tables:
+  `/projectnb/cs599b1/projects/mattr-optim/results/optim/` (`circuits.csv`, `analysis/`). They
+  grow as more runs finish. The raw run files (scores, training snapshots, MIB evaluation
+  pickles; about 160 MB) stay there and are not in git.
+- **Code.** The code that made these files is `scripts/optim/` on branch
+  `yu7itu/optim-framework`. It is not on `main` yet.
+- **wandb.** Both analyses are logged to `yuqi-tu-boston-universiry/MAttr-opt`, as runs
+  `seedvar-adam8_lr0.05-ioi_gpt2` and `seedvar-adam8_lr0.05-ioi_qwen2.5`. Each run sits in the
+  same group as its 11 training runs.
+
+## Setup
+
+These are MAttr node scores, using the paper's headline node recipe:
+- Adam with ε = 1e-8 and lr 0.05.
+- 500 steps, with uniform k and soft top-k masking.
+- `--mode iso`. The input node is scored.
+- Training on the train split; MIB evaluation on the validation split.
+
+The seeds are 42–51. The extra run of seed 42 is `smoke/rerun_adam8/s42`. Every run used an
+L40S GPU.
+
+| Cell | Scored nodes | SGE jobs | torch | Time per run |
+|---|---|---|---|---|
+| IOI / GPT-2 | 157 | 8511803; s42 and s50 from the packing test, 8511761 / 8511762 | 2.12.0+cu130 | about 12.5 min |
+| IOI / Qwen-2.5-0.5B | 361 | 8527236 | 2.12.0+cu126 | 22–24 min |
+
+The `commit` column gives the code for each run.
+- GPT-2 ran at f414208 (s42, s50) and 7be9217 (the rest), both on the branch above.
+- Qwen ran at 7be9217, plus uncommitted changes to `configs.py` and `make_manifest.py` that add
+  Qwen to the pilot's list of cells.
+- `src/` and `scripts/mib/` are identical at both commits. Only `pyproject.toml` and `uv.lock`
+  differ: 7be9217 has the cu126 torch pin from `main`. All GPT-2 runs used the same cu130
+  environment.
+
+The two cells used different CUDA builds of the same torch version. Compare the two cells with
+that in mind. Within a cell, all runs share one build.
+
+## Results
+
+The overlap is the Jaccard index between seeds' circuits, with the input node dropped. Circuit
+sizes are fractions of the scored nodes, using MIB's `int(p * n)` rule.
+
+| | GPT-2 | Qwen-2.5-0.5B |
+|---|---|---|
+| Same seed run twice | identical (max score difference 0) | identical |
+| CPR, mean ± sd over seeds | 1.837 ± 0.007 | 1.554 ± 0.015 |
+| Compactness | 0.410 ± 0.002 | 0.452 ± 0.013 |
+| Jaccard @ 5% | 0.90 (6 nodes) | 0.79 (17 nodes) |
+| Jaccard @ 10% | 0.83 (14 nodes) | 0.81 (35 nodes) |
+| Jaccard @ 20% | 0.92 (30 nodes) | 0.88 (71 nodes) |
+| Random circuits of the same size | 0.02–0.11 | 0.03–0.11 |
+| Spearman ρ of the full ranking | 0.96 | 0.91 |
+| Faithfulness @ 5% / 10% / 20% | 0.14 / 1.05 / 2.31 | 0.50 / 1.12 / 1.85 |
+
+What the numbers show:
+- **The seed moves only the edge of the circuit.** The top components are the same in every
+  seed. What changes is which near-tied components fall just inside or just outside the cut.
+  - GPT-2: a8.h10 ranks first in all 10 seeds. Of the 11 components in every seed's 10%
+    circuit, 7 are heads from the published IOI circuit and the other 4 are MLPs.
+  - Qwen: a20.h9, a21.h0, a22.h0, m16 and m0 are in every seed's 2% circuit.
+  - At 20%, 27 of GPT-2's 30 nodes and 58 of Qwen's 71 nodes are chosen in every seed.
+- **Five seeds per arm are enough.** Take the mean overlap from only 5 of the 10 seeds. At 10%
+  and 20%, its sd is 0.014–0.024, well inside the planned equivalence margin of 0.1.
+- **Small sizes cannot decide H1.** At 1–2%, a circuit is 1–6 nodes, and faithfulness is 0
+  there, except for Qwen at 2% (0.27). At 5%, Qwen's faithfulness (0.497) sits right on the
+  0.5 gate.
+
+## Files
+
+- **`circuits.csv`**: one row per (run, task, model). Columns:
+  - the run directory and the run's arguments;
+  - CPR, Compactness, and faithfulness and accuracy at 1, 2, 5, 10 and 20%;
+  - `n_nodes`;
+  - `k01` … `k50`: the top-k nodes in rank order, `;`-joined. This is exactly the set MIB keeps
+    for k nodes, input included;
+  - `ranking`: the full order;
+  - `commit`, `host` and `recorded_at`: the run's code, its node, and when it finished.
+
+  Read it with `pd.read_csv(...)` and `set(row["k07"].split(";"))`.
+- **`seedvar_adam8_lr0.05_ioi_<model>_overlap.csv`**: one row per circuit size. Columns:
+  - the Jaccard across seeds: mean, sd and minimum over seed pairs, and its 90% bootstrap CI
+    over seeds;
+  - `random`: what random circuits of that size would give;
+  - `subset_*`: how much the mean moves when only 5 seeds are used;
+  - `spearman`: the Spearman ρ of the full ranking.
+- **`seedvar_adam8_lr0.05_ioi_<model>_freq.csv`**: one row per component. Columns:
+  - its mean, sd, best and worst rank over seeds;
+  - `freq_<p>`: how many seeds' circuits of size p contain it;
+  - for GPT-2, its role in the published IOI circuit.
+- **`seedvar_adam8_lr0.05_ioi_<model>_traj.csv`**: one row per training snapshot (every 50
+  steps). Columns:
+  - the top-10% circuit's Jaccard across seeds;
+  - the top-10% circuit's Jaccard with each run's final circuit.
