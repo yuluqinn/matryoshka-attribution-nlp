@@ -1,0 +1,34 @@
+#!/bin/bash -l
+# Seed replicates of the node-level headline (soft top-k, uniform k, Adam lr 0.05, eps 1e-8,
+# 500 steps, --include-input) on <MODEL>/ioi, train -> validation. One array task per seed.
+#   qsub scripts/mib/launch/seeds_ioi.qsub                                   # gpt2, seeds 10000..10007
+#   qsub -N seeds_qwen2.5_ioi -v MODEL=qwen2.5 scripts/mib/launch/seeds_ioi.qsub
+# MODEL is any eval_mib.py --model name that runs in the default (lm) env: gpt2, qwen2.5, llama3.
+# gemma2 needs the tl2 env and is NOT handled here. For a seed subset edit the `#$ -t` line
+# (SCC's qsub rejects -t on the command line). Finished seeds are skipped, so resubmitting the
+# whole range is fine.
+# Output: results/opt/uniform_adam_eps1e-8_lr0.05_s<seed>/ioi_<MODEL>_*; wandb run ioi_<MODEL>_s<seed>.
+#$ -P cs599b1
+#$ -N seeds_gpt2_ioi
+#$ -t 10000-10007
+#$ -l h_rt=04:00:00
+#$ -pe omp 4
+#$ -l gpus=1
+#$ -l gpu_type=L40S
+#$ -j y
+#$ -o logs/$JOB_NAME.$JOB_ID.$TASK_ID.log
+#$ -cwd
+set -euo pipefail
+source /projectnb/cs599b1/projects/mattr-optim/env.sh
+MODEL=${MODEL:-gpt2}
+SEED=$SGE_TASK_ID
+OUT=results/opt/uniform_adam_eps1e-8_lr0.05_s$SEED
+if [ -f "$OUT/ioi_${MODEL}_scores.pt" ]; then echo "SKIP $OUT/ioi_$MODEL: already done"; exit 0; fi
+echo "node $(hostname)  model $MODEL  seed $SEED  -> $OUT"; nvidia-smi --query-gpu=name --format=csv,noheader
+uv run python scripts/mib/eval_mib.py --model "$MODEL" --task ioi \
+  --steps 500 --k-schedule uniform --masking topk --mode iso \
+  --optimizer adam --adam-eps 1e-8 --lr 0.05 --seed $SEED \
+  --split validation --train-split train --include-input \
+  --wandb-project "$WANDB_PROJECT" ${WANDB_ENTITY:+--wandb-entity "$WANDB_ENTITY"} \
+  --wandb-name ioi_${MODEL}_s$SEED \
+  --output $OUT
