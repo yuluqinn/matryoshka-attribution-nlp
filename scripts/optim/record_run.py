@@ -2,9 +2,12 @@
 every k. CPU only; takes a few seconds.
 
     python scripts/optim/record_run.py <run dir> [<run dir> ...]   # add these runs, or replace their rows
+    python scripts/optim/record_run.py <run dir>/ioi_gpt2_validation.pkl   # only that file's (task, model)
     python scripts/optim/record_run.py --rebuild                   # rescan every run under RESULTS
 
-launch/array.qsub calls the first form after every successful run, so the table fills itself.
+launch/array.qsub calls the second form after every successful run, so the table fills itself.
+Several cells share a run directory (node/adam8_lr0.05/s42 holds every model's seed-42 run), so a
+directory records all of its cells and a file records only its own.
 --rebuild recreates it from the run directories (use it after runs made without the hook, or
 after a run directory was deleted). A run is any directory holding eval_mib.py outputs: the
 scores come from <task>_<model>_importances.json, or from the last snapshot of
@@ -22,7 +25,9 @@ Columns
                         Exactly the set MIB's evaluator keeps for k nodes; the input node counts
                         like any other. Size p corresponds to k = int(p * n_nodes).
   ranking               every scored node in rank order, for k > 50
-  commit, host, recorded_at
+  commit, host, recorded_at   where and when the row was written: $MATTR_COMMIT, the node, the time.
+                        For rows written by array.qsub that is the run's own commit and node, just
+                        after it finished. --rebuild writes its own (and a blank commit outside a job).
 
 Reading it, e.g. in pandas:
     df = pd.read_csv("results/optim/circuits.csv")
@@ -65,11 +70,20 @@ def _load(path):
     return torch.load(path, map_location="cpu", weights_only=False)
 
 
-def rows_for_dir(run_dir):
-    """One row per (task, model) whose eval_mib outputs are in run_dir. [] if there are none."""
+def cell_of(path):
+    """'ioi_qwen2.5' for .../ioi_qwen2.5_validation.pkl: eval_mib.py names every output
+    <task>_<model>_<what>, and <what> has no underscore."""
+    return Path(path).name.rsplit("_", 1)[0]
+
+
+def rows_for_dir(run_dir, cell=None):
+    """One row per (task, model) whose eval_mib outputs are in run_dir, or only `cell`
+    (e.g. 'ioi_gpt2'). [] if there are none."""
     run_dir = Path(run_dir).absolute()
-    cells = sorted({p.name.rsplit("_", 1)[0] for pat in ("*_importances.json", "*_snapshots.pt")
+    cells = sorted({cell_of(p) for pat in ("*_importances.json", "*_snapshots.pt")
                     for p in run_dir.glob(pat)})
+    if cell is not None:
+        cells = [c for c in cells if c == cell]
     rows = []
     for cell in cells:
         imp, snap, sc_pt = (run_dir / f"{cell}_{x}" for x in ("importances.json", "snapshots.pt", "scores.pt"))
@@ -152,15 +166,17 @@ def all_run_dirs():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("runs", nargs="*", help="run directories (or a file inside one)")
+    ap.add_argument("runs", nargs="*",
+                    help="run directories (all their cells), or files inside one (only that file's cell)")
     ap.add_argument("--rebuild", action="store_true", help="rescan every run under RESULTS and rewrite the table")
     a = ap.parse_args()
     if not a.rebuild and not a.runs:
         ap.error("give run directories, or --rebuild")
-    dirs = all_run_dirs() if a.rebuild else [Path(p).parent if Path(p).is_file() else Path(p) for p in a.runs]
+    targets = ([(d, None) for d in all_run_dirs()] if a.rebuild else
+               [(Path(p).parent, cell_of(p)) if Path(p).is_file() else (Path(p), None) for p in a.runs])
     rows = []
-    for d in dirs:
-        rs = rows_for_dir(d)
+    for d, cell in targets:
+        rs = rows_for_dir(d, cell)
         if not rs:
             print(f"[record] {d}: no eval_mib outputs, nothing recorded")
         rows += rs

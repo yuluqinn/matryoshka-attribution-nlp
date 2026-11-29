@@ -229,20 +229,20 @@ def test_subset_spread_is_zero_when_every_run_agrees():
     assert SV.subset_spread(sets, 10) == (0.0, 1.0, 1.0)      # subset = all runs
 
 
-def _fake_run(d, seed, scores, cpr=1.5):
+def _fake_run(d, seed, scores, cpr=1.5, model="gpt2"):
     """An eval_mib-style run directory: importances.json, scores.pt (with args), validation.pkl."""
     import json
     import pickle
     d.mkdir(parents=True, exist_ok=True)
     nodes = {n: {"score": s} for n, s in scores.items()}
     nodes["logits"] = {"in_graph": True}
-    json.dump({"nodes": nodes}, open(d / "ioi_gpt2_importances.json", "w"))
-    args = {"task": "ioi", "model": "gpt2", "optimizer": "adam", "lr": 0.05, "adam_eps": 1e-8,
+    json.dump({"nodes": nodes}, open(d / f"ioi_{model}_importances.json", "w"))
+    args = {"task": "ioi", "model": model, "optimizer": "adam", "lr": 0.05, "adam_eps": 1e-8,
             "muon_rest_lr": None, "seed": seed, "steps": 500, "split": "validation"}
-    torch.save({"args": args, "scores": torch.tensor(list(scores.values()))}, d / "ioi_gpt2_scores.pt")
+    torch.save({"args": args, "scores": torch.tensor(list(scores.values()))}, d / f"ioi_{model}_scores.pt")
     faith = [0.0, 0.0, 0.0, 0.1, 0.2, 0.5, 0.9, 1.1, 1.0, 1.0]
     pickle.dump({"faithfulnesses": faith, "accuracies": faith, "area_under": cpr, "acc_auc": 0.4},
-                open(d / "ioi_gpt2_validation.pkl", "wb"))
+                open(d / f"ioi_{model}_validation.pkl", "wb"))
 
 
 def test_record_run_row_has_config_perf_and_nested_k_sets(tmp_path, monkeypatch):
@@ -279,6 +279,22 @@ def test_record_run_upserts_by_run(tmp_path, monkeypatch):
     assert rows["node/sgd_lr3/s42"]["k01"] == "x" and rows["node/sgd_lr3/s42"]["cpr"] == "2.0"
     assert list(rows["node/sgd_lr3/s42"]) == RR.COLUMNS
     assert RR.write_table(RR.rows_for_dir(b), replace_all=True, table=table) == 1
+
+
+def test_record_run_file_records_only_its_own_cell(tmp_path, monkeypatch):
+    # Every model's seed-42 run shares node/adam8_lr0.05/s42. array.qsub passes the finished
+    # run's file, so the other model's row (and its host / time) is left alone.
+    import record_run as RR
+    monkeypatch.setattr(RR.C, "RESULTS", tmp_path)
+    run = tmp_path / "node" / "adam8_lr0.05" / "s42"
+    _fake_run(run, 42, {"x": 1.0, "y": 2.0}, model="gpt2")
+    _fake_run(run, 42, {"x": 2.0, "y": 1.0}, model="qwen2.5")
+    assert RR.cell_of(run / "ioi_qwen2.5_validation.pkl") == "ioi_qwen2.5"
+    assert RR.cell_of("arc_easy_gemma2_snapshots.pt") == "arc_easy_gemma2"
+    assert sorted(r["model"] for r in RR.rows_for_dir(run)) == ["gpt2", "qwen2.5"]
+    (row,) = RR.rows_for_dir(run, RR.cell_of(run / "ioi_qwen2.5_validation.pkl"))
+    assert (row["model"], row["k01"]) == ("qwen2.5", "x")
+    assert RR.rows_for_dir(run, "ioi_llama3") == []
 
 
 def test_bootstrap_within_brackets_the_estimate():

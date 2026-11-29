@@ -20,7 +20,8 @@
 #   <manifest>/task<i>.gpu.csv     nvidia-smi every 15 s for this task's GPU: utilisation, memory
 #
 # RESULTS TABLE: after each successful line, record_run.py adds (or replaces) that run's row in
-# results/optim/circuits.csv: config, performance and the component set at every k.
+# results/optim/circuits.csv: config, performance and the component set at every k. Only that
+# line's (task, model) is recorded, so other models' rows in the same run directory keep theirs.
 #
 # ENVIRONMENT: the team env.sh loads modules, caches and umask, then this clone's local.env
 # (WANDB_PROJECT / WANDB_ENTITY / HF token; template local.env.example). The manifest commands
@@ -88,8 +89,10 @@ run_line() {   # $1 = manifest line number; returns the run's exit code
   ( cd "$cwd" && echo "$cmd" && eval "$cmd" ) > "$log" 2>&1
   rc=$?
   if [ "$rc" -eq 0 ]; then
-    for d in $(compgen -G "$done"); do   # one row per run in results/optim/circuits.csv
-      uv run --project "$ROOT" --no-sync python "$ROOT/scripts/optim/record_run.py" "$(dirname "$d")" >> "$log" 2>&1 \
+    # One row per run in results/optim/circuits.csv. Pass the file, not its directory: other
+    # models' runs share the directory, and re-recording them would stamp this job's host on them.
+    for d in $(compgen -G "$done"); do
+      uv run --project "$ROOT" --no-sync python "$ROOT/scripts/optim/record_run.py" "$d" >> "$log" 2>&1 \
         || echo "[warn]  line $n: ran fine but was not recorded in circuits.csv (see $log)"
     done
     echo "[done]  line $n in $(( $(date +%s) - t0 ))s"
