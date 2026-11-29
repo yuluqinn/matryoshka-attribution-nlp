@@ -8,8 +8,8 @@ optimizer setting is trained with 18 seeds (10 by Yuqi, 8 by Yulu), plus a secon
   `/projectnb/cs599b1/projects/mattr-optim/results/optim/` (`circuits.csv`, `analysis/`). They
   grow as more runs finish. The raw run files (scores, training snapshots, MIB evaluation
   pickles; about 160 MB) stay there and are not in git.
-- **Code.** The code that made these files is `scripts/optim/` on branch
-  `yu7itu/optim-framework`. It is not on `main` yet. Yulu's 16 runs were launched with
+- **Code.** The code that made these files is `scripts/optim/` (on `main` since 2026-11-29). Yulu's
+  16 runs were launched with
   `scripts/mib/launch/seeds_ioi.qsub` on `main`, recorded with `record_run.py`, and are linked
   into the team directory as `node/adam8_lr0.05/s1000x`.
 - **wandb.** Yuqi's runs and both analyses are logged to `yuqi-tu-boston-universiry/MAttr-opt`,
@@ -92,8 +92,7 @@ What the numbers show:
 
   Read it with `pd.read_csv(...)` and `set(row["k07"].split(";"))`.
 - **`seedvar_adam8_lr0.05_ioi_<model>_overlap.csv`**: one row per circuit size (input node
-  kept in every set; `seed_variance.py` on the branch drops it, these files were made with a
-  copy that keeps it). Columns:
+  kept in every set, which is `seed_variance.py`'s default since 2026-11-29). Columns:
   - the Jaccard across seeds: mean, sd and minimum over seed pairs, and its 90% bootstrap CI
     over seeds;
   - `random`: what random circuits of that size would give;

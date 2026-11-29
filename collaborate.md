@@ -16,6 +16,79 @@ experiments; this file covers how we work together.
 Add yourself in your first PR. "Owns" means you review PRs that touch that area, not that
 nobody else may edit it.
 
+## Where the project stands (2026-11-29)
+
+For both of us and our coding agents. Update this section when the plan or the state changes.
+
+**The plan is the project plan of our midway report.** The older H1 / H2 / H3 plan (equivalence
+margin, performance gate, Gemma, MCQA, neurons, Muon head relabelling) is dropped; its code is in
+git history before `ee1c39e`. `scripts/optim/README.md` is the manual for the current plan, and
+`scripts/optim/configs.py` defines it.
+
+| Phase (`make_manifest.py <phase>`) | What | New runs | L40S time | State |
+|---|---|---|---|---|
+| `pilot` | 18 Adam seeds x IOI / GPT-2, IOI / Qwen2.5-0.5B | – | – | done (`reports/optim/pilot/`) |
+| `smoke` | first GPU run of Muon 1 x N, SGD and Qwen2.5-7B; a rerun of an Adam seed per model | 5 | about 1 h, 7B unknown | not submitted |
+| `optim` | SGD lr 3, Adam ε=1e-8 and 1e-2 at lr 0.05; 5 seeds x 2 models | 20 | about 6 h | not submitted |
+| `lr` | SGD {1, 10}, Adam {0.01, 0.2}, Muon {0.3, 1, 3}; 5 seeds x 2 models | 70 | about 21 h | not submitted |
+| `big` | Qwen2.5-7B with the recipe, 500 and 5000 steps, 5 seeds | 10 | unknown until `smoke` | not submitted |
+
+Before submitting a phase, tell the other person, so that nothing runs twice.
+`make_manifest.py <phase> --status` shows what is done in the shared results.
+
+### What changed in the code (`ee1c39e`)
+
+- **The input node counts**, as in the report and `seed_stats.py`. `seed_variance.py` and
+  `overlap.py` now do this by default. `--exclude-input` drops it and writes to files ending in
+  `_noinput`. The default output has the same rows as the tables in `reports/optim/pilot/`.
+- **`overlap.py compare`** implements the report's rule: the circuit changed at p if the 90%
+  bootstrap CI of (within − cross overlap) excludes 0. A setting is an (arm, lr) pair. Only 10%
+  and 20% decide. Each row also has the gap in components (`extra_swapped`) and both settings' CPR
+  and faithfulness.
+- **`eval_mib.py --optimizer muon --muon-block all`** treats the score vector as one 1 x N row.
+  That is momentum with a normalized step of length 0.6964 · lr.
+- **`eval_mib.py --model qwen2.5-7b`**: new. The `big` runs evaluate it on 1000 prompts, so its CPR
+  is not comparable with the other models'. `seed_variance.py --ks` compares models at the same k.
+
+Checked on CPU: 47 tests pass, the pilot tables are reproduced, and the whole comparison ran with
+Adam runs standing in for SGD (result: `not detected`, as it should be). **Not checked on a GPU:
+the 1 x N Muon block and Qwen2.5-7B.** `smoke` is for that. 7B's weights (about 15 GB) are not in
+the team cache yet; download them on a login node first.
+
+### Rules for the shared results
+
+- **Seeds.** New settings use seeds 10000–10004, because Adam's runs for them exist on cu126 torch.
+  They came from `scripts/mib/launch/seeds_ioi.qsub`, so `smoke` reruns seed 10000 to check that
+  both launchers give the same scores. If they don't, rerun those five Adam seeds.
+- **`results/optim/node/adam8_lr0.05/s10000`–`s10007` are symlinks into `results/opt/`.** Writing a
+  new run there puts files in Yulu's run directories. `make_manifest.py` refuses to; Qwen2.5-7B
+  uses seeds 42–46 for this reason.
+- **Update before recording runs.** `circuits.csv` gains the columns `muon_block` and
+  `eval_examples`. An older `record_run.py` drops them from the whole table when it writes a row.
+- **`record_run.py --rebuild` overwrites every row's `commit`, `host` and `recorded_at`.** Don't
+  use it to add runs; pass the run's file or directory.
+- **Don't change `configs.py` and regenerate a manifest while its array is queued.** Tasks find
+  their lines by number when they start.
+
+### Facts to get right in the final report
+
+Checked against the code and the 18-seed data:
+
+- **The corrupted input keeps the same two names.** MIB's default for IOI is `s2_io_flip`: the
+  second mention of the subject becomes the other name ("Greg gave" → "Jeff gave"). It does not
+  swap in a third name.
+- **Faithfulness is exactly 0 if and only if the input node is outside the circuit** (270 of 270
+  checks over 36 runs).
+- **"Near the cut" fits GPT-2 better than Qwen.** At 10%, the components that only some seeds select
+  have rank sd 1.7–2.5 in GPT-2 (cut at rank 15). In Qwen it is 3.2–17.6, median 6.6, with mean
+  ranks 22–57 (cut at rank 36).
+- **Sd of faithfulness at 10%** over 18 seeds: 0.055 (GPT-2), 0.036 (Qwen). Faithfulness at 2%: 0 and
+  0.29. Worst pair's Jaccard at 10%: 0.667 and 0.714.
+- **The decision rule is sensitive.** With five seeds per group, splits of the 18 Adam seeds are
+  wrongly called changed at most 2% of the time, and one fixed core component swapped in one group
+  is called changed 90–100% of the time. So report the size of the gap too, and don't read "not
+  detected" as "the same".
+
 ## Setup on SCC
 
 All of us run on BU SCC (project `cs599b1`). Two kinds of directories:
@@ -178,7 +251,7 @@ During evaluation the GPU is about 94% busy, and the run uses about 5 GB.
 What we do instead, in `scripts/optim/launch/array.qsub` (`scripts/optim/README.md` explains it):
 
 - **One job, several runs, one after another.** A job runs a few runs in sequence (`PACKING` in
-  `scripts/optim/configs.py`: 4 for GPT-2, 2 for Qwen, 1 for Gemma and Llama), so they share one
+  `scripts/optim/configs.py`: 4 for GPT-2, 2 for Qwen2.5-0.5B, 1 for 7B models), so they share one
   queue wait. For speed, spread runs over several jobs, and so over several GPUs (`qsub -t`).
 - **Set `h_rt` for the whole job** (all of its runs), and keep it ≤ 12 h.
 - **One log file per run**, plus a GPU-use log for the job's own GPU. `nvidia-smi` lists every
