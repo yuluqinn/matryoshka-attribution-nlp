@@ -307,13 +307,36 @@ def test_compare_finds_a_swapped_component_and_not_a_reseeding():
 import make_manifest as MM  # noqa: E402
 
 
+def _n(phase, owner=None, only=None):
+    return {m: len(v) for m, v in MM.jobs_for(phase, owner, only).items()}
+
+
 def test_phase_sizes():
-    n = {ph: {m: len(v) for m, v in MM.jobs_for(ph).items()} for ph in MM.PHASES}
-    assert n["pilot"] == {"gpt2": 19, "qwen2.5": 19}
-    assert n["smoke"] == {"gpt2": 3, "qwen2.5": 1, "qwen2.5-7b": 1}
-    assert n["optim"] == {"gpt2": 15, "qwen2.5": 15}
-    assert n["lr"] == {"gpt2": 50, "qwen2.5": 50}            # 10 settings x 5 seeds
-    assert n["big"] == {"qwen2.5-7b": 10}
+    assert _n("pilot") == {"gpt2": 19, "qwen2.5": 19}
+    assert _n("smoke") == {"gpt2": 7, "qwen2.5": 2, "qwen2.5-7b": 1}
+    assert _n("optim") == {"gpt2": 50, "qwen2.5": 50}        # SGD 20, Adam 1e-2 20, Adam 1e-8 10 of 20
+    assert _n("lr") == {"gpt2": 190, "qwen2.5": 190}         # 10 settings x 20 seeds, less Yulu's Adam runs
+    assert _n("big") == {"qwen2.5-7b": 10}
+
+
+def test_each_person_gets_their_own_block():
+    blocks = list(C.SEED_BLOCKS.values())
+    assert not set(blocks[0]) & set(blocks[1]) and [len(b) for b in blocks] == [10, 10]
+    assert _n("lr", "yuqitu", ["sgd"]) == _n("lr", "yuluqin", ["sgd"]) == {"gpt2": 30, "qwen2.5": 30}
+    assert _n("lr", None, ["sgd_lr3"]) == {"gpt2": 20, "qwen2.5": 20}
+    for ph in MM.PHASES:                                     # together: everyone's runs, each once
+        every = sorted(l[2] for v in MM.jobs_for(ph).values() for l in v)
+        split = sorted(l[2] for o in C.SEED_BLOCKS for v in MM.jobs_for(ph, o).values() for l in v)
+        assert every == split
+    with pytest.raises(SystemExit, match="nobody"):
+        MM.jobs_for("lr", "nobody")
+
+
+def test_runs_made_by_another_launcher_are_not_listed():
+    for ph in ("optim", "lr"):
+        for v in MM.jobs_for(ph, "yuluqin").values():
+            assert not [l for l in v if "/adam8_lr0.05/" in l[2]]
+    assert [l for l in MM.jobs_for("optim", "yuqitu")["gpt2"] if "/adam8_lr0.05/s42/" in l[2]]
 
 
 def test_lr_contains_optim_and_no_two_runs_share_an_output():
@@ -325,13 +348,69 @@ def test_lr_contains_optim_and_no_two_runs_share_an_output():
 
 
 def test_commands_carry_the_setting():
-    (muon,) = [l for l in MM.jobs_for("smoke")["gpt2"] if "muon" in l[3]]
+    (muon,) = [l for l in MM.jobs_for("smoke", "yuluqin")["gpt2"] if "muon" in l[3]]
     assert "--optimizer muon --muon-block all --lr 1 --seed 10000 --steps 500" in muon[3]
     assert "--include-input" in muon[3] and "--muon-rest-lr" not in muon[3]
+    sgd = [l[3] for l in MM.jobs_for("lr", "yuqitu", ["sgd"])["gpt2"]]
+    assert all("--optimizer sgd " in c for c in sgd)
+    assert {c.split("--lr ")[1].split()[0] for c in sgd} == {"1", "3", "10"}
+    assert {int(c.split("--seed ")[1].split()[0]) for c in sgd} == set(range(42, 52))
     big = [l[3] for l in MM.jobs_for("big")["qwen2.5-7b"]]
     assert sum("--steps 5000" in c and "adam8_lr0.05_steps5000/s" in c for c in big) == 5
     assert all("--eval-examples 1000" in c for c in big)
     assert all("--eval-examples" not in l[3] for l in MM.jobs_for("lr")["gpt2"])
+
+
+# --- per-person settings (local.env) ------------------------------------------------------------------
+
+def test_local_env_is_read_as_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("SOMEWHERE", "/x")
+    f = tmp_path / "local.env"
+    f.write_text("# a comment\nexport WANDB_PROJECT=p\nexport HF_TOKEN=secret\n"
+                 "export MATTR_OPTIM_OWNER=yuluqin   # me\n  MATTR_OPTIM_LOGS=\"$SOMEWHERE/my logs\"\n"
+                 "export MATTR_OPTIM_MANIFESTS=      # not filled in\ntouch " + str(tmp_path / "ran") + "\n")
+    assert C.local_settings(f) == {"MATTR_OPTIM_OWNER": "yuluqin", "MATTR_OPTIM_LOGS": "/x/my logs",
+                                   "MATTR_OPTIM_MANIFESTS": ""}
+    assert not (tmp_path / "ran").exists()
+    assert C.local_settings(tmp_path / "missing") == {}
+
+
+def _make_manifest(tmp_path, who, *args, **local):
+    """Run make_manifest.py as one person, with their own local.env, on one shared results root."""
+    import os
+    import subprocess
+    env_file = tmp_path / f"{who}.env"
+    env_file.write_text("".join(f"export {k}={v}\n" for k, v in {"MATTR_OPTIM_OWNER": who, **local}.items()))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MATTR_OPTIM")}
+    env |= {"MATTR_LOCAL_ENV": str(env_file), "MATTR_OPTIM_RESULTS": str(tmp_path / "shared")}
+    return subprocess.run([sys.executable, str(Path(MM.__file__)), *args], env=env, capture_output=True, text=True)
+
+
+def test_two_people_do_not_overwrite_each_others_manifests(tmp_path):
+    for who in C.SEED_BLOCKS:
+        r = _make_manifest(tmp_path, who, "lr", "--only", "sgd")
+        assert r.returncode == 0, r.stderr
+        assert f"manifests/{who}/lr-sgd.gpt2.tsv" in r.stdout and f"logs/optim/{who}/" in r.stdout
+    mine, theirs = [(tmp_path / "shared" / "manifests" / who / "lr-sgd.gpt2.tsv").read_text() for who in C.SEED_BLOCKS]
+    assert "--seed 42 " in mine and "--seed 10000 " not in mine
+    assert "--seed 10000 " in theirs and "--seed 42 " not in theirs
+
+
+def test_local_env_moves_a_persons_files(tmp_path):
+    own = tmp_path / "own"
+    r = _make_manifest(tmp_path, "yuluqin", "lr", "--only", "sgd_lr3",
+                       MATTR_OPTIM_MANIFESTS=own / "lists", MATTR_OPTIM_LOGS=own / "logs")
+    assert r.returncode == 0, r.stderr
+    assert f"-o {own}/logs/" in r.stdout and (own / "lists" / "lr-sgd_lr3.qwen2.5.tsv").exists()
+    assert not (tmp_path / "shared" / "manifests").exists()
+
+
+def test_bad_owner_and_bad_only_write_nothing(tmp_path):
+    r = _make_manifest(tmp_path, "nobody", "lr")
+    assert r.returncode != 0 and "SEED_BLOCKS" in r.stderr
+    r = _make_manifest(tmp_path, "yuqitu", "lr", "--only", "sdg")
+    assert r.returncode != 0 and "sdg" in r.stderr
+    assert not (tmp_path / "shared").exists()
 
 
 def test_unfinished_run_behind_a_symlink_is_refused(tmp_path, monkeypatch):
@@ -348,7 +427,7 @@ def test_unfinished_run_behind_a_symlink_is_refused(tmp_path, monkeypatch):
 
 
 def test_big_model_seeds_avoid_the_linked_directories():
-    assert not set(C.BIG_SEEDS) & set(range(10000, 10008))
+    assert not set(C.BIG_SEEDS) & {x for v in C.EXTERNAL.values() for x in v}
 
 
 # --- seed variance (scripts/optim/seed_variance.py) -----------------------------------------------

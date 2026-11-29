@@ -337,18 +337,20 @@ def run_compare(a):
 
 
 def run_rerun(a):
-    for task, model in C.CELLS:
-        for seed in C.RERUN_SEEDS:
-            d1, d2 = C.node_dir(C.PILOT_ARM, C.base_lr(C.PILOT_ARM), seed), C.rerun_dir(seed)
+    for (seed, tag), models in C.RERUNS.items():
+        for task, model in C.CELLS:
+            if model not in models:
+                continue
+            d1, d2 = C.node_dir(C.PILOT_ARM, C.base_lr(C.PILOT_ARM), seed), C.rerun_dir(seed, tag)
             p1, p2 = (d / f"{task}_{model}_importances.json" for d in (d1, d2))
             if not (p1.exists() and p2.exists()):
-                print(f"{task}/{model} s{seed}: missing {p1 if not p1.exists() else p2}")
+                print(f"{task}/{model} s{seed} {tag}: missing {p1 if not p1.exists() else p2}")
                 continue
             s1, s2 = load_node_scores(p1), load_node_scores(p2)
             js = "  ".join(f"{p:.0%}:{jaccard(top_set(s1, p), top_set(s2, p)):.2f}" for p in a.pcts)
-            print(f"{task}/{model} s{seed}: max|score diff| = {max(abs(s1[k] - s2[k]) for k in s1):.3g}  Jaccard {js}")
-    print("A rerun that is not exact sets a ceiling on every overlap. For seed 10000 it also compares this "
-          "pipeline with the launcher that made Yulu's runs.")
+            print(f"{task}/{model} s{seed} {tag}: max|score diff| = {max(abs(s1[k] - s2[k]) for k in s1):.3g}  Jaccard {js}")
+    print("A rerun that is not exact sets a ceiling on every overlap. rerun_adam8_cu126 compares the two torch "
+          "builds; seed 10000 compares this pipeline with the launcher that made Yulu's runs.")
 
 
 def main():

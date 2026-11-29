@@ -2,7 +2,7 @@
 
     python scripts/optim/seed_variance.py                      # the pilot on IOI / GPT-2, PILOT_SEEDS
     python scripts/optim/seed_variance.py --model qwen2.5
-    python scripts/optim/seed_variance.py --arm sgd --lr 3 --seeds 10000 10001 10002 10003 10004
+    python scripts/optim/seed_variance.py --arm sgd --lr 3 --seeds $(seq 42 51) $(seq 10000 10009)
     python scripts/optim/seed_variance.py --model qwen2.5-7b --seeds 42 43 44 45 46 --steps 5000
 
 One setting, one cell, many seeds. Circuits include the input node, as MIB evaluates them;
@@ -143,7 +143,7 @@ def circuit_rows(setting, task, model, seeds):
         return []
     want = {f"node/{setting}/s{s}" for s in seeds}
     if setting == C.setting_name(C.PILOT_ARM, C.base_lr(C.PILOT_ARM)):
-        want |= {str(C.rerun_dir(s).relative_to(C.RESULTS)) for s in C.RERUN_SEEDS}
+        want |= {str(C.rerun_dir(s, tag).relative_to(C.RESULTS)) for s, tag in C.RERUNS}
     with open(table, newline="") as f:
         return [{k: _num(v) for k, v in r.items()} for r in csv.DictReader(f)
                 if r["run"] in want and r["task"] == task and r["model"] == model]
@@ -282,15 +282,16 @@ def main():
     # 1. determinism
     print("\n1. Determinism (same seed, run twice)")
     is_pilot = (a.arm, lr, a.steps) == (C.PILOT_ARM, C.base_lr(C.PILOT_ARM), C.STEPS)
-    reruns = {s: C.rerun_dir(s) / f"{task}_{model}_importances.json" for s in C.RERUN_SEEDS if is_pilot and s in scores}
-    reruns = {s: p for s, p in reruns.items() if p.exists()}
-    for s, p in reruns.items():
+    reruns = {(s, tag): C.rerun_dir(s, tag) / f"{task}_{model}_importances.json"
+              for s, tag in C.RERUNS if is_pilot and s in scores}
+    reruns = {k: p for k, p in reruns.items() if p.exists()}
+    for (s, rtag), p in reruns.items():
         s1, s2 = scores[s], load_node_scores(p)
         diff = max(abs(s1[k] - s2[k]) for k in s1)
         jd = {q: jaccard(top_set(s1, q, noinput), top_set(s2, q, noinput)) for q in a.pcts if top_set(s1, q, noinput)}
-        print(f"   s{s}: max |score difference| = {diff:.3g};  Jaccard "
+        print(f"   s{s} {rtag}: max |score difference| = {diff:.3g};  Jaccard "
               + "  ".join(f"{q:.0%}:{f3(j)}" for q, j in jd.items()))
-        key = "determinism" if s == C.RERUN_SEEDS[0] else f"determinism_s{s}"
+        key = "determinism" if (s, rtag) == (42, "rerun_adam8") else f"determinism_s{s}_{rtag}"
         summary[f"{key}/max_score_diff"] = diff
         summary.update({f"{key}/jaccard@{q:g}": j for q, j in jd.items()})
     print("   1.000 everywhere means reruns are exact. Anything lower is a ceiling on every overlap below."

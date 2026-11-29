@@ -18,7 +18,7 @@ plan of the midway report.
 |---|---|
 | Recipe | the paper's headline node recipe: soft top-k, temperature 0.5, uniform k, 500 steps, interchange patching, `--include-input`, train → validation |
 | Setting | an (arm, lr) pair, e.g. `sgd_lr3`. Arms, base lrs and grids are in `configs.ARMS` |
-| Seeds | 10000–10004 for every setting. A seed changes the data order and the k draws; scores start at zero |
+| Seeds | 42–51 (Yuqi) and 10000–10009 (Yulu), so 20 per setting (`configs.SEED_BLOCKS`). Each of us submits our own block. A seed changes the data order and the k draws; scores start at zero |
 | Circuit | MIB's: the top `int(p * N)` nodes, **input node included**. `--exclude-input` drops it and writes to files ending in `_noinput`, so the two conventions never share a file |
 | Sizes | 1, 2, 5, 10, 20% of nodes. **10% and 20% decide** (`PRIMARY_PCTS`) |
 | Overlap | Jaccard index, averaged over pairs of runs with different seeds |
@@ -27,8 +27,8 @@ plan of the midway report.
 Notes on the decision rule:
 - **It is sensitive.** On the 18 Adam seeds, with five per group, it wrongly reports a change in at
   most 2% of random splits of one setting. Swapping one fixed core component in one group (of 15,
-  31, 36 or 72) is reported in 90–100% of them. So a "changed" can be a single component: read
-  the gap, and `extra_swapped`, which is the gap in components.
+  31, 36 or 72) is reported in 90–100% of them, and we now run 20 seeds. So a "changed" can be a
+  single component: read the gap, and `extra_swapped`, which is the gap in components.
 - **"Not detected" is not "the same".** The rule has no equivalence margin.
 - **Look at performance first.** Each row has both settings' CPR and faithfulness. A learning rate
   that trains badly also changes the circuit.
@@ -63,9 +63,31 @@ results/optim/       results is a symlink into the team directory (collaborate.m
 logs/optim/          also a symlink: SGE task logs, <manifest>/line<NNN>.log per run, GPU samples
 ```
 
-`node/adam8_lr0.05/s10000` to `s10007` are symlinks to Yulu's runs in `results/opt/`. They have no
-snapshots. `make_manifest.py` refuses to write a manifest whose runs would write through them, and
-the 7B model uses seeds 42–46 for the same reason.
+`node/adam8_lr0.05/s10000` to `s10009` are Yulu's Adam runs, made by
+`scripts/mib/launch/seeds_ioi.qsub`: symlinks into `results/opt/`, without snapshots (10008 and 10009
+are linked once they finish). `configs.EXTERNAL` keeps them out of the job lists, `make_manifest.py`
+refuses any other run that would write through a symlink, and the 7B model uses seeds 42–46 for the
+same reason.
+
+## Your own files: `local.env`
+
+`configs.py` is shared and names nobody's directories. Each of us keeps a gitignored `local.env` in
+the root of our own clone (template: `local.env.example`), and `configs.py` and `array.qsub` point
+at it:
+
+| In your `local.env` | What it is | Default |
+|---|---|---|
+| `MATTR_OPTIM_OWNER` | who you are, a key of `SEED_BLOCKS`; decides your seeds | your SCC username |
+| `MATTR_OPTIM_MANIFESTS` | where your job lists go | `results/optim/manifests/<owner>/` |
+| `MATTR_OPTIM_LOGS` | where your job logs go | `logs/optim/<owner>/` |
+| `MATTR_OPTIM_RESULTS` | the results root. **Leave it unset**: results are shared, so that they can be compared | `results/optim/` |
+
+An environment variable of the same name wins over `local.env`. `make_manifest.py` finds the
+`local.env` of the clone it is in, whatever the clone is called, and prints who it took you for.
+
+Why job lists are personal: a list holds absolute paths of the clone that wrote it, and a queued job
+reads its line when it starts. If both of us wrote one shared list, the second would replace the
+first, and the first person's queued jobs would go to a clone they cannot read.
 
 ## Phases
 
@@ -73,33 +95,39 @@ Run everything from the repo root, in a shell that has sourced the team environm
 (`source /projectnb/cs599b1/projects/mattr-optim/env.sh`). Each phase is the same three steps:
 
 ```bash
-uv run python scripts/optim/make_manifest.py <phase>           # writes manifests, prints qsub lines
-<paste the qsub lines>
-uv run python scripts/optim/make_manifest.py <phase> --status  # done / total
+uv run python scripts/optim/make_manifest.py <phase>           # writes YOUR runs, prints qsub lines
+<paste the mkdir and qsub lines>
+uv run python scripts/optim/make_manifest.py <phase> --status  # done / total, both of us
 ```
 
-Don't rewrite a manifest while its array is queued: tasks find their lines by number when they
-start. Regenerating one from unchanged configs gives the same file and is safe.
+`--only` keeps some settings: `lr --only sgd` is SGD at all three lrs, `lr --only sgd_lr3` is one of
+them. The list is then called `lr-sgd.<model>.tsv`.
 
-| Phase | Runs | New | GPT-2 / Qwen-0.5B / 7B new | GPU time of the new runs |
-|---|---|---|---|---|
-| `smoke` | 5 | 5 | 3 / 1 / 1 | about 1 h, 7B unknown |
-| `optim` | 30 | 20 | 10 / 10 / – | about 6 h |
-| `lr` (after `optim`) | 100 | 70 | 35 / 35 / – | about 21 h |
-| `big` | 10 | 10 | – / – / 10 | unknown until `smoke` |
+Don't rewrite a list while its array is queued: tasks find their lines by number when they start. In
+one clone, with unchanged configs, regenerating gives the same file.
+
+| Phase | New runs | Yuqi / Yulu | GPU time of the new runs |
+|---|---|---|---|
+| `smoke` | 8 | 4 / 4 | about 1 h each, 7B unknown |
+| `lr --only sgd` | 120 | 60 / 60 | 35.5 h (17.8 h each) |
+| `optim` without SGD | 40 | 20 / 20 | 11.8 h |
+| `lr` without SGD and `optim` | 200 | 100 / 100 | 59.2 h |
+| `big` | 10 | 10 / 0 | unknown until `smoke` |
 
 Times are for an L40S: 12.5 min per GPT-2 run and 23 min per Qwen2.5-0.5B run, nearly all of it MIB
-evaluation. Two of the `smoke` runs (SGD and Muon on GPT-2) are also `optim` / `lr` runs.
+evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
 
 1. **`smoke`**, what has never run on a GPU. Check:
    - [ ] the Muon log line says it sees 1x157, with 0 other scores;
-   - [ ] `overlap.py rerun` is exact for seed 10000. SEEDS' Adam runs came from another launcher
-         (`scripts/mib/launch/seeds_ioi.qsub`). If it isn't exact, rerun those five Adam seeds here;
+   - [ ] `overlap.py rerun` is exact for `rerun_adam8` s10000 (Yulu's Adam runs came from another
+         launcher) and for `rerun_adam8_cu126` s42 (GPT-2's Adam runs 42–51 ran on cu130 torch, new
+         runs use cu126). If one isn't exact, that block of Adam runs has to be rerun here;
    - [ ] Qwen2.5-7B loads and evaluates. Set its `h_rt` in `PACKING` from this run. Download the
          weights on a login node first (15 GB).
-2. **`optim`**, then `summarize.py` and `overlap.py compare`. This is the first answer.
-3. **`lr`**, then `overlap.py compare` again. Its last table asks whether an optimizer effect
-   persists across learning rates.
+2. **`lr --only sgd`**, then `summarize.py` and `overlap.py compare --arms sgd adam8`. This is the
+   first answer: SGD at its base lr 3 against Adam, and whether lr 1 and 10 change it.
+3. **`optim`** and **`lr`**, for the other settings, then `overlap.py compare` again. Its last table
+   asks whether an optimizer effect persists across learning rates.
 4. **`big`**, then, with `--seeds 42 43 44 45 46`, `seed_variance.py --model qwen2.5-7b` and the same
    with `--steps 5000`. At one p, models have different k (36 of 361 nodes, 81 of 813), so compare
    the `--ks` rows too. 7B is evaluated on 1000 prompts; its CPR is not comparable with the others'.

@@ -7,26 +7,68 @@ the plan, which is the project plan of the midway report.
 Run directories are keyed by (arm, lr, steps, seed), not by phase, so a run that two phases need
 is run once.
 """
+import getpass
 import os
+import re
+import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# Absolute, because manifest jobs may run from other working directories. To share runs between
-# teammates, point this at a shared directory or make results/optim a symlink to one.
-RESULTS = Path(os.environ.get("MATTR_OPTIM_RESULTS", ROOT / "results" / "optim")).absolute()
+
+# --- Whose run is it, and where do their own files go -------------------------------------------
+# This file is shared and names nobody's directories. Each of us keeps a gitignored local.env in
+# the root of our own clone (template: local.env.example), and this file points at it:
+#   MATTR_OPTIM_OWNER      who you are, a key of SEED_BLOCKS            default: your SCC username
+#   MATTR_OPTIM_MANIFESTS  where your job lists go                      default: <results>/manifests/<owner>
+#   MATTR_OPTIM_LOGS       where your job logs go                       default: <clone>/logs/optim/<owner>
+#   MATTR_OPTIM_RESULTS    the results root; leave it unset to use the shared one
+# Job lists hold the submitter's paths and each job reads them when it STARTS, so a list another
+# person's clone rewrote would send queued jobs to paths they cannot read.
+
+
+def local_settings(path):
+    """{name: value} of the MATTR_OPTIM_* assignments in a local.env. Reads them as text: the file
+    also holds tokens, and this must neither run it nor export anything else from it."""
+    out = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            m = re.match(r"\s*(?:export\s+)?(MATTR_OPTIM_\w+)=(.*)$", line)
+            if m:
+                words = shlex.split(m.group(2), comments=True)
+                out[m.group(1)] = os.path.expandvars(words[0]) if words else ""
+    return out
+
+
+LOCAL_ENV = Path(os.environ.get("MATTR_LOCAL_ENV") or ROOT / "local.env")
+_LOCAL = local_settings(LOCAL_ENV)
+
+
+def local(key, default):
+    """A per-person setting: the environment if it is set there, else local.env, else the default."""
+    return os.environ.get(key) or _LOCAL.get(key) or default
+
+
+OWNER = local("MATTR_OPTIM_OWNER", getpass.getuser())
+# Absolute, because manifest jobs may run from other working directories.
+RESULTS = Path(local("MATTR_OPTIM_RESULTS", ROOT / "results" / "optim")).absolute()
+MANIFESTS = Path(local("MATTR_OPTIM_MANIFESTS", RESULTS / "manifests" / OWNER)).absolute()
+LOGS = Path(local("MATTR_OPTIM_LOGS", ROOT / "logs" / "optim" / OWNER)).absolute()
 ANALYSIS = RESULTS / "analysis"
 
 # --- What is compared ---------------------------------------------------------------------------
 CELLS = [("ioi", "gpt2"), ("ioi", "qwen2.5")]
 BIG_CELL = ("ioi", "qwen2.5-7b")
-# The pilot: 18 Adam seeds per cell. 42-51 are Yuqi's. 10000-10007 are Yulu's, made with
-# scripts/mib/launch/seeds_ioi.qsub: their run directories are symlinks into results/opt/ and they
-# have no snapshots.
+# Who runs which seeds (keys: SCC usernames). make_manifest.py writes a person's own block only, so
+# each setting gets 20 seeds and no run is submitted twice. Twenty are compared together.
+SEED_BLOCKS = {"yuqitu": list(range(42, 52)), "yuluqin": list(range(10000, 10010))}
+SEEDS = [s for block in SEED_BLOCKS.values() for s in block]
+# Runs another launcher makes, so manifests leave them out: (arm, lr) -> seeds. Yulu's Adam runs come
+# from scripts/mib/launch/seeds_ioi.qsub and live in results/opt/. node/adam8_lr0.05/s<seed> is a
+# symlink to each; they have no snapshots. 10008 and 10009 are to be linked when they finish.
+EXTERNAL = {("adam8", 0.05): SEED_BLOCKS["yuluqin"]}
+# The pilot of the midway report: the 18 Adam seeds per cell that existed then.
 PILOT_SEEDS = list(range(42, 52)) + list(range(10000, 10008))
-# Five seeds per setting. These ones because their Adam runs exist for both cells and ran on the
-# cu126 torch that new runs use too (GPT-2's 42-51 ran on cu130).
-SEEDS = list(range(10000, 10005))
-# The 7B model does not reuse SEEDS: node/adam8_lr0.05/s10000 is a symlink into Yulu's directory.
+# The 7B model uses seeds whose directories are not symlinks into another person's.
 BIG_SEEDS = list(range(42, 47))
 BIG_STEPS = (500, 5000)
 BIG_EVAL_EXAMPLES = 1000              # MIB evaluation is most of a run; J needs only the scores
@@ -63,7 +105,12 @@ ARMS = {
 }
 OPTIM_ARMS = ["sgd", "adam8", "adam2"]   # the `optim` phase; `lr` adds Muon and the other lrs
 PILOT_ARM = "adam8"
-RERUN_SEEDS = (42, 10000)                # seeds that are run twice (rerun_dir)
+# Adam runs that are run a second time, to check that reruns and torch builds agree: (seed, tag) ->
+# models. rerun_dir(seed, tag) holds the copy. s42 ran on cu130 for GPT-2 and is repeated on cu126,
+# which every new run uses. s10000 came from another launcher.
+RERUNS = {(42, "rerun_adam8"): ["gpt2", "qwen2.5"],
+          (42, "rerun_adam8_cu126"): ["gpt2"],
+          (10000, "rerun_adam8"): ["gpt2", "qwen2.5"]}
 
 # --- Cluster ---------------------------------------------------------------------------------
 ENV = {"gpt2": "lm", "qwen2.5": "lm", "qwen2.5-7b": "lm"}
@@ -113,6 +160,15 @@ def node_dir(arm, lr, seed, steps=STEPS):
     return RESULTS / "node" / setting_name(arm, lr, steps) / f"s{seed}"
 
 
-def rerun_dir(seed):
+def rerun_dir(seed, tag="rerun_adam8"):
     """A second copy of node_dir(PILOT_ARM, its base lr, seed)."""
-    return RESULTS / "smoke" / f"rerun_{PILOT_ARM}" / f"s{seed}"
+    return RESULTS / "smoke" / tag / f"s{seed}"
+
+
+def owner_seeds(owner=None):
+    """The seed block of a person (default: you). local.env's MATTR_OPTIM_OWNER says who you are."""
+    owner = owner or OWNER
+    if owner not in SEED_BLOCKS:
+        raise SystemExit(f"{owner!r} has no seeds in configs.SEED_BLOCKS ({', '.join(SEED_BLOCKS)}). "
+                         f"Set MATTR_OPTIM_OWNER in {LOCAL_ENV}.")
+    return SEED_BLOCKS[owner]

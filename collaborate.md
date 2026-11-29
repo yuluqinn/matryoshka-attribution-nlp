@@ -25,16 +25,20 @@ margin, performance gate, Gemma, MCQA, neurons, Muon head relabelling) is droppe
 git history before `ee1c39e`. `scripts/optim/README.md` is the manual for the current plan, and
 `scripts/optim/configs.py` defines it.
 
-| Phase (`make_manifest.py <phase>`) | What | New runs | L40S time | State |
-|---|---|---|---|---|
-| `pilot` | 18 Adam seeds x IOI / GPT-2, IOI / Qwen2.5-0.5B | – | – | done (`reports/optim/pilot/`) |
-| `smoke` | first GPU run of Muon 1 x N, SGD and Qwen2.5-7B; a rerun of an Adam seed per model | 5 | about 1 h, 7B unknown | not submitted |
-| `optim` | SGD lr 3, Adam ε=1e-8 and 1e-2 at lr 0.05; 5 seeds x 2 models | 20 | about 6 h | not submitted |
-| `lr` | SGD {1, 10}, Adam {0.01, 0.2}, Muon {0.3, 1, 3}; 5 seeds x 2 models | 70 | about 21 h | not submitted |
-| `big` | Qwen2.5-7B with the recipe, 500 and 5000 steps, 5 seeds | 10 | unknown until `smoke` | not submitted |
+**Seeds: Yuqi runs 42–51, Yulu runs 10000–10009**, for every setting, so each setting has 20.
+`configs.SEED_BLOCKS` holds the split, and `make_manifest.py` lists only your own block.
 
-Before submitting a phase, tell the other person, so that nothing runs twice.
-`make_manifest.py <phase> --status` shows what is done in the shared results.
+| Phase (`make_manifest.py <phase>`) | What (20 seeds x IOI / GPT-2 and IOI / Qwen2.5-0.5B) | New runs | L40S time | State |
+|---|---|---|---|---|
+| `pilot` | 18 Adam seeds | – | – | done (`reports/optim/pilot/`) |
+| – | Adam seeds 10008, 10009, with `seeds_ioi.qsub` | 4 | 1.2 h | Yulu, running (jobs 9017799, 9017800). Link and record them like 10000–10007 |
+| `smoke` | first GPU run of SGD, Muon 1 x N and Qwen2.5-7B; reruns of existing Adam runs | 8 | about 1 h each, 7B unknown | not submitted |
+| **`lr --only sgd`** | **SGD lr 1, 3, 10: the next task** | 120 | 17.8 h each | not submitted |
+| `optim` | the rest: Adam ε=1e-2 | 40 | 11.8 h | not submitted |
+| `lr` | the rest: Adam {0.01, 0.2}, Muon {0.3, 1, 3} | 200 | 59.2 h | not submitted |
+| `big` | Qwen2.5-7B with the recipe, 500 and 5000 steps, seeds 42–46 | 10 | unknown until `smoke` | not submitted |
+
+`make_manifest.py <phase> --status` shows what is done in the shared results, for both of us.
 
 ### What changed in the code (`ee1c39e`)
 
@@ -50,25 +54,30 @@ Before submitting a phase, tell the other person, so that nothing runs twice.
 - **`eval_mib.py --model qwen2.5-7b`**: new. The `big` runs evaluate it on 1000 prompts, so its CPR
   is not comparable with the other models'. `seed_variance.py --ks` compares models at the same k.
 
-Checked on CPU: 47 tests pass, the pilot tables are reproduced, and the whole comparison ran with
+Checked on CPU: the tests pass, the pilot tables are reproduced, and the whole comparison ran with
 Adam runs standing in for SGD (result: `not detected`, as it should be). **Not checked on a GPU:
 the 1 x N Muon block and Qwen2.5-7B.** `smoke` is for that. 7B's weights (about 15 GB) are not in
 the team cache yet; download them on a login node first.
 
 ### Rules for the shared results
 
-- **Seeds.** New settings use seeds 10000–10004, because Adam's runs for them exist on cu126 torch.
-  They came from `scripts/mib/launch/seeds_ioi.qsub`, so `smoke` reruns seed 10000 to check that
-  both launchers give the same scores. If they don't, rerun those five Adam seeds.
-- **`results/optim/node/adam8_lr0.05/s10000`–`s10007` are symlinks into `results/opt/`.** Writing a
-  new run there puts files in Yulu's run directories. `make_manifest.py` refuses to; Qwen2.5-7B
-  uses seeds 42–46 for this reason.
+- **Own paths go in your own `local.env`**, never in a shared file. `configs.py` names nobody's
+  directories and reads `MATTR_OPTIM_OWNER`, `MATTR_OPTIM_MANIFESTS` and `MATTR_OPTIM_LOGS` from your
+  clone's `local.env` (template: `local.env.example`; details: `scripts/optim/README.md`). Without
+  them, job lists and logs go to a subdirectory with your username. Job lists hold the paths of the
+  clone that wrote them, so don't submit the other person's. Results stay shared.
+- **Yulu's Adam runs (10000–10009) come from `scripts/mib/launch/seeds_ioi.qsub`.**
+  `node/adam8_lr0.05/s10000`–`s10007` are symlinks into `results/opt/`. Writing a new run there puts
+  files in Yulu's run directories, so `configs.EXTERNAL` keeps them out of the job lists,
+  `make_manifest.py` refuses any other run behind a symlink, and Qwen2.5-7B uses seeds 42–46.
+- **Adam runs we compare with must match new runs.** `smoke` reruns two: s10000 (the other launcher)
+  and GPT-2 s42 on cu126 (GPT-2's 42–51 ran on cu130). If a rerun isn't exact, rerun that block.
 - **Update before recording runs.** `circuits.csv` gains the columns `muon_block` and
   `eval_examples`. An older `record_run.py` drops them from the whole table when it writes a row.
 - **`record_run.py --rebuild` overwrites every row's `commit`, `host` and `recorded_at`.** Don't
   use it to add runs; pass the run's file or directory.
-- **Don't change `configs.py` and regenerate a manifest while its array is queued.** Tasks find
-  their lines by number when they start.
+- **Don't change `configs.py` and regenerate a job list while its array is queued.** Tasks find their
+  lines by number when they start.
 
 ### Facts to get right in the final report
 
@@ -167,7 +176,8 @@ setfacl -R -m m::rwx /projectnb/cs599b1/projects/mattr-optim
    `uv sync` into `.venv/` and does a no-model smoke check. `uv` and Python 3.12 are SCC modules
    (`uv/0.7.3`, `python3/3.12.4`); `env.sh` loads them, nothing to install.
 4. **Per-person settings:** `cp local.env.example local.env` and fill in your wandb project /
-   entity and `HF_TOKEN`. `local.env` is gitignored and `env.sh` sources it last, in shells and in
+   entity, `HF_TOKEN`, and your own `MATTR_OPTIM_*` paths (`scripts/optim/README.md`). If you already
+   have a `local.env`, copy the `MATTR_OPTIM_*` lines over from the template. `local.env` is gitignored and `env.sh` sources it last, in shells and in
    qsub jobs alike, so launchers can pass `--wandb-project $WANDB_PROJECT`. Never put tokens in
    `env.sh` (the class can read it). The gemma-2-2b weights are already in the shared cache, so
    loading them needs no token; you still need HF access to `google/gemma-2*` for anything not cached.
