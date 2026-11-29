@@ -13,7 +13,7 @@ shell expands from the submitter's local.env. This script never submits anything
 
 Phases (scripts/optim/README.md has the reasoning and order):
   smoke      pipeline + timing + determinism checks on small cells
-  pilot      seed variance: PILOT_ARM on PILOT_CELL, ten seeds, plus a same-seed rerun
+  pilot      seed variance: PILOT_ARM on each of PILOT_CELLS, ten seeds, plus a same-seed rerun
   lr         each H1 arm over its LR grid, seed 42, all six cells
   main       each H1 arm at TUNED_LR, five seeds, all six cells (seed 42 is reused from lr)
   baselines  I x G (MIB `EAP`) and IG (`EAP-IG-inputs`, 10 steps) on all six cells
@@ -111,13 +111,14 @@ def jobs_for(phase):
                               C.RESULTS / "smoke" / f"tiny_{m}" / f"s{C.SEED_TUNE}",
                               extra=["--steps", "20", "--eval-examples", "50"]))
     elif phase == "pilot":
-        task, model = C.PILOT_CELL
         lr = C.TUNED_LR[C.PILOT_ARM]
-        for seed in C.PILOT_SEEDS:
-            J.append(arm_job(task, model, C.PILOT_ARM, lr, seed))
-        # Same config and seed as the first pilot run, written elsewhere. It runs packed, like
-        # every other pilot run, so it measures the nondeterminism floor of the real setup.
-        J.append(node_job(task, model, C.ARMS[C.PILOT_ARM]["flags"], lr, C.SEED_TUNE, C.rerun_dir()))
+        for task, model in C.PILOT_CELLS:
+            for seed in C.PILOT_SEEDS:
+                J.append(arm_job(task, model, C.PILOT_ARM, lr, seed))
+            # Same config and seed as the first pilot run, written elsewhere. It runs in the same
+            # job setup as the other pilot runs, so it measures the nondeterminism floor there.
+            J.append(node_job(task, model, C.ARMS[C.PILOT_ARM]["flags"], lr, C.SEED_TUNE,
+                              C.rerun_dir()))
     elif phase == "lr":
         for arm, spec in C.ARMS.items():
             for lr in spec["lr_grid"]:

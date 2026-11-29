@@ -6,7 +6,7 @@ holds everything for that study: the run definitions, the SGE launcher, and the 
 
 | Hypothesis | Experiment | Analysis |
 |---|---|---|
-| (pilot) how much does the seed alone move the circuit? | Adam x 10 seeds + a same-seed rerun, IOI / GPT-2 | `seed_variance.py` |
+| (pilot) how much does the seed alone move the circuit? | Adam x 10 seeds + a same-seed rerun, IOI / GPT-2 and IOI / Qwen-2.5 | `seed_variance.py` |
 | **H1**: on nodes, small SGD and Adam circuits overlap as much as two seeds of one optimizer | 3 arms (SGD, Adam ε=1e-8, Adam ε=1e-2) x 5 seeds x 6 MIB cells | `overlap.py h1` |
 | **H2** (stretch): on neurons, raising Adam's ε from 1e-8 to 1e-2 increases its overlap with SGD | the same 3 arms on Llama-3.1-8B MLP neurons, addition task | `overlap.py h2`, `regime.py` |
 | **H3** (extension): Muon's selected heads depend on an arbitrary within-layer head order | Muon x 5 seeds x 7 relabellings, IOI / GPT-2 | `overlap.py h3` |
@@ -143,16 +143,25 @@ Checks:
 - [ ] The Qwen and Gemma runs (20 steps) finish. The Gemma run proves the `tl2` environment works.
 - [ ] The I x G baseline writes `baselines/circuits/EAP_patching_node/ioi_gpt2/importances.json`.
 
-### Phase 2: pilot, seed variance (11 runs in 3 tasks)
+### Phase 2: pilot, seed variance (11 runs per cell)
 
-The first real result, and the yardstick for H1: Adam (the paper's headline arm) on IOI / GPT-2
-with 10 seeds, plus a rerun of seed 42. SGD is left out on purpose, so that the equivalence
-margin can be set from this before any optimizer comparison is seen.
+The first real result, and the yardstick for H1: Adam (the paper's headline arm) with 10 seeds,
+plus a rerun of seed 42, on each of `PILOT_CELLS`: IOI / GPT-2 (job 8511803, done 2026-11-07)
+and IOI / Qwen-2.5 (same seeds and GPU type). SGD is left out on purpose, so that the
+equivalence margin can be set from this before any optimizer comparison is seen.
 
 ```bash
-uv run python scripts/optim/make_manifest.py pilot
-uv run python scripts/optim/seed_variance.py           # after all 11 finish
+uv run python scripts/optim/make_manifest.py pilot     # one manifest per model
+uv run python scripts/optim/seed_variance.py                   # IOI / GPT-2, after its 11 finish
+uv run python scripts/optim/seed_variance.py --model qwen2.5   # IOI / Qwen-2.5
 ```
+
+`seed_variance.py` also logs the analysis to wandb (`--no-wandb` to skip): one run per cell,
+`seedvar-<arm>_lr<lr>-<task>_<model>`, in the same group as the cell's training runs
+(`<task>/<model>`, job type `seed-variance`). It holds the numbers below as summary values,
+the three analysis CSVs and the cell's `circuits.csv` rows as tables, and charts of overlap by
+size, selection frequency and the trajectory. Its run id is fixed, so rerunning the analysis
+updates that run instead of adding one.
 
 What `seed_variance.py` reports, and what to do with it:
 1. **Determinism.** The same seed run twice. Jaccard 1.00 means reruns are exact. Anything
@@ -254,9 +263,9 @@ Runs, and the SGE tasks they pack into with the default `PACKING` (runs inside a
 | Phase | Runs | GPT-2 | Qwen | Gemma (tl2) | Llama | SGE tasks |
 |---|---|---|---|---|---|---|
 | smoke | 8 | 6 | 1 | 1 | – | 4 |
-| pilot | 11 | 11 | – | – | – | 3 |
+| pilot | 22 | 11 | 11 | – | – | 3 + 6 |
 | lr | 54 | 9 | 18 | 27 | – | 3 + 9 + 27 |
-| main | 90 (68 new after pilot + lr) | 15 | 30 | 45 | – | 4 + 15 + 45 |
+| main | 90 (64 new after pilot + lr) | 15 | 30 | 45 | – | 4 + 15 + 45 |
 | baselines | 12 | 2 | 4 | 6 | – | 1 + 2 + 6 |
 | h3lr + h3 | 39 | 39 | – | – | – | 1 + 9 |
 | h2lr + h2 | 23 | – | – | – | 23 | 23 |

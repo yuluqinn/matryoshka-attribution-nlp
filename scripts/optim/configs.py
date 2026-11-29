@@ -92,8 +92,12 @@ H2_ARMS = {
 H2_TUNED_LR = {"sgd": 1.0, "adam8": 0.05, "adam2": 0.05}   # replace with the h2lr pick
 H2_KS = (100, 1000, 10000, 100000)    # neuron-circuit sizes compared (of 2,293,760)
 
-# --- Pilot: seed variance of one arm on the cheapest cell (README, Phase 2) --------------------
-PILOT_CELL = ("ioi", "gpt2")
+# --- Pilot: seed variance of one arm (README, Phase 2) -----------------------------------------
+# GPT-2 ran first (job 8511803, 2026-11-07, cu130 torch); Qwen-2.5 repeats it with the same seeds
+# and GPU type. Each cell gets its own manifest (pilot.<model>.tsv) and writes its files next to
+# the other cells' in the same run directories (file names start with <task>_<model>_).
+PILOT_CELLS = [("ioi", "gpt2"), ("ioi", "qwen2.5")]
+PILOT_CELL = PILOT_CELLS[0]            # seed_variance.py's default cell
 PILOT_ARM = "adam8"                    # the paper's headline optimizer, at TUNED_LR
 PILOT_SEEDS = list(range(42, 52))      # 10 seeds; 42-46 double as the main runs' seeds
 
@@ -118,10 +122,11 @@ GPU_TYPE = "L40S"
 # For speed, spread runs over more tasks (a smaller pack), which means more GPUs at once.
 #
 # h_rt covers the whole task (all of its lines) and must stay <= 12 h (the *-pub queue limit).
-# GPT-2 is measured at about 12.5 min per run. The other models are guesses: update them from
+# Measured on L40S: GPT-2 about 12.5 min per run (job 8511803); Qwen-2.5 about 22-24 min per run,
+# 77% GPU use, 7.3 GB peak (job 8527236, IOI). Gemma and Llama are guesses: update them from
 # their first task logs.
 PACKING = {"gpt2":    {"pack": 4, "h_rt": "02:00:00"},
-           "qwen2.5": {"pack": 2, "h_rt": "04:00:00"},
+           "qwen2.5": {"pack": 2, "h_rt": "02:00:00"},
            "gemma2":  {"pack": 1, "h_rt": "06:00:00"},
            "llama3":  {"pack": 1, "h_rt": "06:00:00"}}
 
