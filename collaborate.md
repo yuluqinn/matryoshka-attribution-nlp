@@ -44,7 +44,8 @@ should land there; `env.sh` below redirects all of it.
 `env.sh` is the one place these paths are defined:
 
 ```bash
-module load uv/0.7.3 python3/3.12.4 cuda/12.8
+module load uv/0.7.3 cuda/12.8          # must succeed; qsub scripts source this under set -e
+module load python3/3.12.4 2>/dev/null || true   # only needed to build .venv; conflicts with miniconda
 export MATTR_TEAM=/projectnb/cs599b1/projects/mattr-optim
 export HF_HOME=$MATTR_TEAM/hf_cache
 export HF_HUB_CACHE=$HF_HOME/hub            # HF_HUB_CACHE overrides HF_HOME/hub, so set all three
