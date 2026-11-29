@@ -18,6 +18,8 @@ replace the CSV atomically, so jobs on different nodes can record at the same mo
 Columns
   run, kind, config     run directory relative to RESULTS (node/adam8_lr0.05/s42) and its first two parts
   task ... eval_split   the run's saved arguments (eval_mib.py --help has their meaning)
+                        eval_examples blank = the whole split; CPR from a capped split (Qwen2.5-7B)
+                        is not comparable with CPR from the whole one
   cpr, compactness      MIB CPR (area_under) and Compactness (acc_auc) on eval_split; blank if not evaluated
   faith_<p>, acc_<p>    faithfulness / accuracy of the circuit at size p (1%, 2%, 5%, 10%, 20%)
   n_nodes               number of scored nodes, input included
@@ -50,8 +52,8 @@ from overlap import load_node_scores, load_perf  # noqa: E402
 TABLE = C.RESULTS / "circuits.csv"
 K_MAX = 50
 PERF_PCTS = (0.01, 0.02, 0.05, 0.1, 0.2)
-ARG_COLS = ["task", "model", "optimizer", "lr", "adam_eps", "muon_rest_lr", "muon_relabel",
-            "muon_relabel_seed", "seed", "steps", "k_schedule", "masking", "mode", "include_input",
+ARG_COLS = ["task", "model", "optimizer", "lr", "adam_eps", "muon_block", "muon_rest_lr", "muon_relabel",
+            "muon_relabel_seed", "seed", "steps", "eval_examples", "k_schedule", "masking", "mode", "include_input",
             "train_split", "eval_split"]
 PERF_COLS = (["cpr", "compactness"] + [f"faith_{p:.0%}" for p in PERF_PCTS]
              + [f"acc_{p:.0%}" for p in PERF_PCTS])
@@ -158,7 +160,7 @@ def write_table(rows, replace_all=False, table=None):
 
 def all_run_dirs():
     found = set()
-    for kind in ("node", "muon", "smoke"):
+    for kind in ("node", "smoke"):
         for pat in ("*/s*/*_importances.json", "*/s*/*_snapshots.pt"):
             found.update(p.parent for p in (C.RESULTS / kind).glob(pat))
     return sorted(found)

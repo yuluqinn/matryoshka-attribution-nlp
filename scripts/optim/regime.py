@@ -1,8 +1,8 @@
 """Which regime is Adam in, and when does each circuit stop changing? From score snapshots. CPU.
 
-    python scripts/optim/regime.py [--pct 0.05]
+    python scripts/optim/regime.py [--pct 0.1]
 
-Reads <task>_<model>_snapshots.pt (eval_mib.py --snapshot-every) for every H1 arm at TUNED_LR.
+Reads <task>_<model>_snapshots.pt (eval_mib.py --snapshot-every) for every arm at its base lr.
 
 Adam regime. r = sqrt(v_hat) / eps per node. r >> 1 is the sign-like regime, where the update
 is about lr * m_hat / sqrt(v_hat) and gradient size divides out. r << 1 is SGD with momentum at
@@ -11,7 +11,7 @@ nodes with r > 1, and the median over the final circuit's nodes. The label at th
 uses the circuit median: > 10 sign-like, < 0.1 sgd-like, otherwise mixed. If adam2 (eps 1e-2)
 is still sign-like at node level, raising eps cannot make it behave like SGD there.
 
-Stability. The Jaccard index between the circuit (top pct, input excluded) at each snapshot and
+Stability. The Jaccard index between the circuit (top pct) at each snapshot and
 the final circuit. It shows whether 500 steps is enough for each optimizer to settle.
 """
 import argparse
@@ -34,21 +34,21 @@ def label(r_median):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--pct", type=float, default=0.05)
+    ap.add_argument("--pct", type=float, default=0.1)
     a = ap.parse_args()
     rows = []
     for arm in C.ARMS:
         for task, model in C.CELLS:
-            for seed in C.SEEDS:
-                p = C.node_dir(arm, C.TUNED_LR[arm], seed) / f"{task}_{model}_snapshots.pt"
+            for seed in sorted({*C.PILOT_SEEDS, *C.SEEDS}):
+                p = C.node_dir(arm, C.base_lr(arm), seed) / f"{task}_{model}_snapshots.pt"
                 if not p.exists():
                     continue
                 S = torch.load(p, map_location="cpu", weights_only=False)
                 names, steps, sc = S["names"], S["step"], S["scores"]
-                final = top_set(dict(zip(names, sc[-1].tolist())), a.pct, exclude_input=True)
+                final = top_set(dict(zip(names, sc[-1].tolist())), a.pct)
                 cidx = torch.tensor([names.index(n) for n in final], dtype=torch.long)
                 for t, step in enumerate(steps):
-                    cur = top_set(dict(zip(names, sc[t].tolist())), a.pct, exclude_input=True)
+                    cur = top_set(dict(zip(names, sc[t].tolist())), a.pct)
                     row = {"arm": arm, "task": task, "model": model, "seed": seed, "step": step,
                            "stability": jaccard(cur, final)}
                     if S.get("sqrt_vhat") is not None and S.get("adam_eps"):

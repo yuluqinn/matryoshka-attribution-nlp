@@ -1,5 +1,5 @@
-"""Optimizer-robustness study (scripts/optim/): Muon block optimizer, relabelling, trainer hooks,
-and the overlap statistics. Pure torch / numpy, CPU, no model."""
+"""Optimizer study (scripts/optim/): Muon block optimizer, relabelling, trainer hooks, the overlap
+statistics and the job lists. Pure torch / numpy, CPU, no model."""
 import itertools
 import math
 import random
@@ -10,9 +10,10 @@ import pytest
 import torch
 
 from matryoshka_attribution import learn_scores
-from matryoshka_attribution.muon import BlockMuon, make_relabel_perm, orthogonalize
+from matryoshka_attribution.muon import BlockMuon, block_kwargs, make_relabel_perm, orthogonalize
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "optim"))
+import configs as C  # noqa: E402
 import overlap as OV  # noqa: E402
 
 L, H = 4, 6                      # a small "layers x heads" block
@@ -123,10 +124,45 @@ def test_muon_requires_kwargs():
                   block_offset=1, block_shape=(L, H))
 
 
+def all_kw(**kw):
+    return block_kwargs("all", total=TOTAL, n_layers=L, n_heads=H, head_offset=1, **kw)
+
+
+@pytest.mark.parametrize("ortho,c", [("ns5", 0.6964), ("svd", 1.0)])
+def test_muon_on_one_row_is_normalized_momentum(ortho, c):
+    """The 1 x N block: every step has length c * lr whatever the gradient's size, along the
+    Nesterov momentum direction, and it moves every score (input and MLPs too)."""
+    p = torch.nn.Parameter(torch.zeros(TOTAL))
+    opt = BlockMuon([p], lr=0.3, ortho=ortho, **all_kw())
+    g0, buf, before = torch.Generator().manual_seed(0), torch.zeros(TOTAL), p.detach().clone()
+    for scale in (1e-4, 1.0, 100.0):
+        p.grad = scale * torch.randn(TOTAL, generator=g0)
+        buf = 0.95 * buf + p.grad
+        u = p.grad + 0.95 * buf
+        opt.step()
+        step = p.detach() - before
+        assert step.norm().item() == pytest.approx(c * 0.3, rel=1e-3)
+        assert torch.allclose(step, -c * 0.3 * u / u.norm(), atol=1e-4)
+        assert (step != 0).all()
+        before = p.detach().clone()
+
+
+def test_block_kwargs():
+    assert all_kw() == {"block_offset": 0, "block_shape": (1, TOTAL), "rest_lr": 0.0, "perm": None}
+    heads = block_kwargs("heads", total=TOTAL, n_layers=L, n_heads=H, head_offset=1, rest_lr=3.0)
+    assert heads == {"block_offset": 1, "block_shape": (L, H), "rest_lr": 3.0, "perm": None}
+    for bad in (dict(rest_lr=1.0), dict(relabel="layer")):
+        with pytest.raises(ValueError):
+            all_kw(**bad)
+    with pytest.raises(ValueError):           # heads needs an lr for the scores outside the block
+        block_kwargs("heads", total=TOTAL, n_layers=L, n_heads=H, head_offset=1)
+    assert torch.isfinite(train("muon", muon_kw=all_kw())).all()
+
+
 @pytest.mark.parametrize("opt", ["sgd", "adam"])
 def test_coordinatewise_optimizers_are_relabel_invariant(opt):
     """SGD and Adam act per coordinate, so permuting the heads within a layer permutes the
-    learned scores the same way. This is why H3 only needs to test Muon."""
+    learned scores the same way."""
     perm = make_relabel_perm(L, H, "layer", seed=5)
     idx = torch.arange(TOTAL)
     idx[1:1 + L * H] = (1 + torch.arange(L)[:, None] * H + perm).reshape(-1)   # new -> old index
@@ -207,6 +243,114 @@ def test_cross_pairs_exclude_same_seed():
     assert OV.mean_cross(a, b, same_seed=True) == 1.0
 
 
+def test_vectorized_bootstrap_matches_the_loop():
+    import numpy as np
+    rng = random.Random(2)
+    names = [f"n{i}" for i in range(30)]
+    a = {s: set(rng.sample(names, 8)) for s in range(5)}
+    b = {s: set(rng.sample(names, 8)) for s in (3, 4, 5, 6)}         # overlapping seeds, unequal sizes
+    cell = OV.GapCell(a, b)
+    r = np.random.default_rng(0)
+    ia, ib = r.integers(0, 5, (200, 5)), r.integers(0, 4, (200, 4))
+    ia[0], ib[0] = 0, 0                                              # one run only: no within pair
+    loop = np.array([cell.gap(x, y) for x, y in zip(ia, ib)])
+    assert np.isnan(loop[0])
+    np.testing.assert_allclose(cell.gaps(ia, ib), loop, equal_nan=True)
+
+
+def test_decision_rule():
+    assert OV.decide(0.01, 0.2) == "changed"
+    assert OV.decide(-0.01, 0.2) == "not detected"
+    assert OV.decide(-0.2, -0.01) == "negative"
+    assert OV.decide(float("nan"), 0.1) == "n/a"
+
+
+def test_swapped_inverts_jaccard():
+    a, b = set(range(15)), set(range(2, 17))            # 15-node circuits that differ in 2 nodes
+    assert OV.swapped(OV.jaccard(a, b), 15) == pytest.approx(2)
+
+
+def test_pair_kind():
+    assert OV.pair_kind(("sgd", 3.0), ("adam8", 0.05)) == "optimizer"
+    assert OV.pair_kind(("sgd", 1.0), ("sgd", 3.0)) == "lr"
+    assert OV.pair_kind(("sgd", 1.0), ("adam8", 0.05)) == "mixed"
+
+
+def test_compare_finds_a_swapped_component_and_not_a_reseeding():
+    """Two arms that differ only by seed are `not detected`; one that systematically drops a core
+    component is `changed`, by about that one component."""
+    from types import SimpleNamespace
+    rng = random.Random(4)
+    names = ["input"] + [f"a{i}.h{j}" for i in range(10) for j in range(10)]
+
+    def run(drop=None):
+        sc = {n: -float(i) + rng.gauss(0, 0.5) for i, n in enumerate(names)}
+        if drop:
+            sc[drop] = -1e3
+        return sc
+
+    pf = {"cpr": 1.5, "faith": {0.1: 1.0}}
+    runs = {("sgd", 3.0): [(s, run(), pf) for s in range(5)],
+            ("adam8", 0.05): [(s, run(), pf) for s in range(5, 10)],
+            ("adam2", 0.05): [(s, run(drop="a0.h2"), pf) for s in range(10, 15)]}
+    a = SimpleNamespace(pcts=[0.1], exclude_input=False, n_boot=2000, ci=0.9, boot_seed=0)
+    rows = {(r["a"], r["b"]): r for r in OV.compare_cell(runs, a, "ioi", "gpt2")}
+    same, diff = rows[("sgd_lr3", "adam8_lr0.05")], rows[("adam8_lr0.05", "adam2_lr0.05")]
+    assert same["k"] == 10 and same["primary"] and same["kind"] == "optimizer"
+    assert same["result"] == "not detected" and diff["result"] == "changed"
+    assert diff["extra_swapped"] == pytest.approx(1, abs=0.4)
+    assert diff["cpr_a"] == 1.5 and diff["faith_b"] == 1.0
+
+
+# --- job lists (scripts/optim/make_manifest.py) -----------------------------------------------------
+
+import make_manifest as MM  # noqa: E402
+
+
+def test_phase_sizes():
+    n = {ph: {m: len(v) for m, v in MM.jobs_for(ph).items()} for ph in MM.PHASES}
+    assert n["pilot"] == {"gpt2": 19, "qwen2.5": 19}
+    assert n["smoke"] == {"gpt2": 3, "qwen2.5": 1, "qwen2.5-7b": 1}
+    assert n["optim"] == {"gpt2": 15, "qwen2.5": 15}
+    assert n["lr"] == {"gpt2": 50, "qwen2.5": 50}            # 10 settings x 5 seeds
+    assert n["big"] == {"qwen2.5-7b": 10}
+
+
+def test_lr_contains_optim_and_no_two_runs_share_an_output():
+    done = {ph: [l[2] for v in MM.jobs_for(ph).values() for l in v] for ph in MM.PHASES}
+    assert set(done["optim"]) < set(done["lr"])
+    assert all(len(d) == len(set(d)) for d in done.values())
+    every = [(l[2], l[3]) for ph in MM.PHASES for v in MM.jobs_for(ph).values() for l in v]
+    assert len({d for d, _ in every}) == len(set(every))     # one output path, one command
+
+
+def test_commands_carry_the_setting():
+    (muon,) = [l for l in MM.jobs_for("smoke")["gpt2"] if "muon" in l[3]]
+    assert "--optimizer muon --muon-block all --lr 1 --seed 10000 --steps 500" in muon[3]
+    assert "--include-input" in muon[3] and "--muon-rest-lr" not in muon[3]
+    big = [l[3] for l in MM.jobs_for("big")["qwen2.5-7b"]]
+    assert sum("--steps 5000" in c and "adam8_lr0.05_steps5000/s" in c for c in big) == 5
+    assert all("--eval-examples 1000" in c for c in big)
+    assert all("--eval-examples" not in l[3] for l in MM.jobs_for("lr")["gpt2"])
+
+
+def test_unfinished_run_behind_a_symlink_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "RESULTS", tmp_path / "optim")
+    theirs, link = tmp_path / "opt" / "x", C.node_dir("adam8", 0.05, 10000)
+    theirs.mkdir(parents=True)
+    link.parent.mkdir(parents=True)
+    link.symlink_to(theirs)
+    _, line = MM.job("ioi", "gpt2", "adam8", 0.05, 10000)
+    assert MM.foreign(line) == link
+    (theirs / "ioi_gpt2_validation.pkl").touch()             # finished: nothing would be written
+    assert MM.foreign(line) is None
+    assert MM.foreign(MM.job("ioi", "gpt2", "adam8", 0.05, 42)[1]) is None
+
+
+def test_big_model_seeds_avoid_the_linked_directories():
+    assert not set(C.BIG_SEEDS) & set(range(10000, 10008))
+
+
 # --- seed variance (scripts/optim/seed_variance.py) -----------------------------------------------
 
 import seed_variance as SV  # noqa: E402
@@ -217,9 +361,10 @@ def test_selection_frequency_counts_runs():
     assert freq == {"a": 3, "b": 1, "c": 1}
 
 
-def test_ranks_skip_input_and_break_ties_by_name():
-    r = SV.ranks({"input": 9.0, "x": 1.0, "w": 1.0, "z": 2.0})
-    assert r == {"z": 1, "w": 2, "x": 3}
+def test_ranks_count_input_and_break_ties_by_name():
+    sc = {"input": 9.0, "x": 1.0, "w": 1.0, "z": 2.0}
+    assert SV.ranks(sc) == {"input": 1, "z": 2, "w": 3, "x": 4}
+    assert SV.ranks(sc, exclude_input=True) == {"z": 1, "w": 2, "x": 3}
 
 
 def test_subset_spread_is_zero_when_every_run_agrees():

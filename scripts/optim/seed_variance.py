@@ -1,24 +1,28 @@
 """How much does the training seed change which components MAttr selects? CPU only.
 
-    python scripts/optim/seed_variance.py                 # the pilot: PILOT_ARM on PILOT_CELL, PILOT_SEEDS
-    python scripts/optim/seed_variance.py --arm sgd --seeds 42 43 44 45 46
+    python scripts/optim/seed_variance.py                      # the pilot on IOI / GPT-2, PILOT_SEEDS
+    python scripts/optim/seed_variance.py --model qwen2.5
+    python scripts/optim/seed_variance.py --arm sgd --lr 3 --seeds 10000 10001 10002 10003 10004
+    python scripts/optim/seed_variance.py --model qwen2.5-7b --seeds 42 43 44 45 46 --steps 5000
 
-One arm, one cell, many seeds (README, Phase 2). A seed changes the order of training examples
+One setting, one cell, many seeds. Circuits include the input node, as MIB evaluates them;
+--exclude-input drops it and writes to files ending in _noinput. A seed changes the order of training examples
 and the k drawn at each step; the scores always start at zero. Prints the following, and writes
 them as CSVs to analysis/:
 
-  1. determinism   the same seed run twice (the pilot's rerun copy): the GPU-nondeterminism floor
+  1. determinism   the same seed run twice (the rerun copies): the GPU-nondeterminism floor
   2. performance   CPR, Compactness and faithfulness at small sizes: mean, sd and range over seeds
-  3. overlap       pairwise Jaccard between seeds at each size (input dropped), its bootstrap CI
-                   over seeds, the random-circuit baseline, and the Spearman rho of the full ranking
+  3. overlap       pairwise Jaccard between seeds at each size, its bootstrap CI over seeds, the
+                   random-circuit baseline, and the Spearman rho of the full ranking. Sizes are
+                   fractions of the nodes (--pcts) and, to compare models, node counts (--ks)
   4. seeds needed  how much the mean overlap moves when only 5 of the seeds are used
   5. frequency     for each component: how many seeds' circuits contain it, its mean rank and the
                    rank's sd, and (IOI / GPT-2 only) its role in the published IOI circuit
   6. trajectory    overlap across seeds, and with each run's final circuit, at every snapshot:
                    is 500 steps enough?
 
-It also logs all of this to wandb (--no-wandb to skip): one run per (arm, lr, cell), named
-seedvar-<arm>_lr<lr>-<task>_<model>, in group <task>/<model> next to the training runs, with
+It also logs all of this to wandb (--no-wandb to skip): one run per (setting, cell), named
+seedvar-<setting>-<task>_<model>, in group <task>/<model> next to the training runs, with
 job_type seed-variance. The run holds the numbers above as summary values, the three CSVs and
 this cell's rows of circuits.csv as tables, and charts of overlap by size, selection frequency
 and the trajectory. Its id is fixed, so running the analysis again updates the same run.
@@ -42,8 +46,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import configs as C  # noqa: E402
 from matryoshka_attribution import wandb_util  # noqa: E402
 from overlap import (_items, _jmat, _mean_within, _seeds, expected_random_jaccard, f3,  # noqa: E402
-                     jaccard, load_node_scores, mean_within, node_runs, spearman_mean, top_set,
-                     write_csv)
+                     jaccard, load_node_scores, mean_within, node_runs, spearman_mean,
+                     suffix, top_set, write_csv)
 
 # The published IOI circuit in GPT-2 small (Wang et al., 2022), copied from CLASSES in
 # scripts/mib/make_ioi_head_table.py. Used only to annotate the frequency table.
@@ -70,7 +74,7 @@ def selection_frequency(sets):
     return freq
 
 
-def ranks(scores, exclude_input=True):
+def ranks(scores, exclude_input=False):
     """{component: rank}, 1 = highest score; ties broken by name, as in overlap.top_set."""
     names = [n for n in scores if not (exclude_input and n == "input")]
     return {n: i + 1 for i, n in enumerate(sorted(names, key=lambda n: (-scores[n], n)))}
@@ -132,14 +136,14 @@ def _num(x):
     return x
 
 
-def circuit_rows(arm, lr, task, model, seeds):
+def circuit_rows(setting, task, model, seeds):
     """This analysis' runs in circuits.csv (record_run.py): one row per seed, plus the rerun."""
     table = C.RESULTS / "circuits.csv"
     if not table.exists():
         return []
-    want = {str(C.node_dir(arm, lr, s).relative_to(C.RESULTS)) for s in seeds}
-    if arm == C.PILOT_ARM and lr == C.TUNED_LR[C.PILOT_ARM]:
-        want.add(str(C.rerun_dir().relative_to(C.RESULTS)))
+    want = {f"node/{setting}/s{s}" for s in seeds}
+    if setting == C.setting_name(C.PILOT_ARM, C.base_lr(C.PILOT_ARM)):
+        want |= {str(C.rerun_dir(s).relative_to(C.RESULTS)) for s in C.RERUN_SEEDS}
     with open(table, newline="") as f:
         return [{k: _num(v) for k, v in r.items()} for r in csv.DictReader(f)
                 if r["run"] in want and r["task"] == task and r["model"] == model]
@@ -153,10 +157,11 @@ def _commit():
     return r.stdout.strip() or None
 
 
-def log_wandb(a, lr, task, model, n_scored, summary, rows, frows, trows, freq_pct):
+def log_wandb(a, setting, task, model, n_scored, summary, rows, frows, trows, freq_pct):
     """One wandb run for this analysis (module docstring). Never fatal."""
-    name = f"seedvar-{a.arm}_lr{C.fmt(lr)}-{task}_{model}"
-    cfg = {"arm": a.arm, "lr": lr, "task": task, "model": model, "n_scored": n_scored,
+    name = f"seedvar-{setting}-{task}_{model}{suffix(a.exclude_input)}"
+    cfg = {"setting": setting, "task": task, "model": model, "n_scored": n_scored,
+           "input_included": not a.exclude_input,
            "seeds": " ".join(map(str, a.seeds)), "pcts": " ".join(f"{p:g}" for p in a.pcts),
            "subset": a.subset, "n_boot": a.n_boot, "ci": a.ci, "traj_pct": a.traj_pct,
            "commit": _commit()}
@@ -206,7 +211,7 @@ def log_wandb(a, lr, task, model, n_scored, summary, rows, frows, trows, freq_pc
                 keys=["across seeds", "to the run's final circuit"],
                 title=f"Top {a.traj_pct:.0%} circuit during training, {task}/{model}",
                 xname="training step")
-        circ = circuit_rows(a.arm, lr, task, model, a.seeds)
+        circ = circuit_rows(setting, task, model, a.seeds)
         if circ:
             payload["circuits"] = table(circ)
         run.log(payload)
@@ -217,14 +222,38 @@ def log_wandb(a, lr, task, model, n_scored, summary, rows, frows, trows, freq_pc
         run.finish()
 
 
+def overlap_row(sets, a, n_scored):
+    """The overlap statistics of one circuit size: {seed: circuit} -> table row."""
+    n = len(next(iter(sets.values())))
+    pair = [jaccard(x, y) for x, y in itertools.combinations(sets.values(), 2)]
+    lo, hi = bootstrap_within(sets, a.n_boot, a.ci)
+    sub_sd, sub_lo, sub_hi = subset_spread(sets, a.subset)
+    return {"n": n, "seeds": len(sets), "mean": mean_within(sets),
+            "sd_pairs": statistics.stdev(pair) if len(pair) > 1 else 0.0, "min_pair": min(pair),
+            "ci_lo": lo, "ci_hi": hi, "random": expected_random_jaccard(n_scored - a.exclude_input, n),
+            "subset": a.subset, "subset_sd": sub_sd, "subset_p5": sub_lo, "subset_p95": sub_hi}
+
+
+def overlap_line(r):
+    return (f"n={r['n']:<3d} J={f3(r['mean'])}  [{f3(r['ci_lo'])},{f3(r['ci_hi'])}]  pair sd {f3(r['sd_pairs'])}"
+            f"  worst pair {f3(r['min_pair'])}  random {f3(r['random'])}   |  {f3(r['subset_sd'])} "
+            f"[{f3(r['subset_p5'])},{f3(r['subset_p95'])}]")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--arm", default=C.PILOT_ARM, choices=list(C.ARMS))
-    ap.add_argument("--lr", type=float, default=None, help="default: TUNED_LR[arm]")
-    ap.add_argument("--task", default=C.PILOT_CELL[0])
-    ap.add_argument("--model", default=C.PILOT_CELL[1])
+    ap.add_argument("--lr", type=float, default=None, help="default: the arm's base lr")
+    ap.add_argument("--steps", type=int, default=C.STEPS)
+    ap.add_argument("--task", default=C.CELLS[0][0])
+    ap.add_argument("--model", default=C.CELLS[0][1])
     ap.add_argument("--seeds", nargs="+", type=int, default=C.PILOT_SEEDS)
     ap.add_argument("--pcts", nargs="+", type=float, default=list(C.COMPARE_PCTS))
+    ap.add_argument("--ks", nargs="+", type=int, default=list(C.COMPARE_KS),
+                    help="also compare circuits of these absolute sizes (models differ in N)")
+    ap.add_argument("--exclude-input", action="store_true",
+                    help="drop the input node from the compared circuits, after selection; output files "
+                         "end in _noinput")
     ap.add_argument("--subset", type=int, default=5, help="seeds-needed check: subset size")
     ap.add_argument("--traj-pct", type=float, default=0.1, help="circuit size for the trajectory")
     ap.add_argument("--freq-pct", type=float, default=0.1,
@@ -233,13 +262,15 @@ def main():
     ap.add_argument("--ci", type=float, default=0.90)
     wandb_util.add_args(ap)   # --no-wandb / --wandb-project / --wandb-entity; ON by default
     a = ap.parse_args()
-    lr = C.TUNED_LR[a.arm] if a.lr is None else a.lr
+    lr = C.base_lr(a.arm) if a.lr is None else a.lr
     task, model = a.task, a.model
-    tag = f"{a.arm}_lr{C.fmt(lr)}_{task}_{model}"
+    setting, noinput = C.setting_name(a.arm, lr, a.steps), a.exclude_input
+    tag, sfx = f"{setting}_{task}_{model}", suffix(noinput)
+    run_dir = lambda s: C.node_dir(a.arm, lr, s, a.steps)   # noqa: E731
 
-    runs = node_runs(lambda s: C.node_dir(a.arm, lr, s), task, model, seeds=a.seeds)
-    print(f"=== Seed variance: {a.arm} lr={C.fmt(lr)} on {task}/{model}: {len(runs)} of "
-          f"{len(a.seeds)} seeds found under {C.RESULTS / 'node'} ===")
+    runs = node_runs(run_dir, task, model, seeds=a.seeds)
+    print(f"=== Seed variance: {setting} on {task}/{model}: {len(runs)} of {len(a.seeds)} seeds found under "
+          f"{C.RESULTS / 'node'}; input node {'dropped' if noinput else 'included'} ===")
     if len(runs) < 2:
         print("need at least two finished runs")
         return
@@ -250,18 +281,20 @@ def main():
 
     # 1. determinism
     print("\n1. Determinism (same seed, run twice)")
-    rerun = C.rerun_dir() / f"{task}_{model}_importances.json"
-    if a.arm == C.PILOT_ARM and lr == C.TUNED_LR[C.PILOT_ARM] and C.SEED_TUNE in scores and rerun.exists():
-        s1, s2 = scores[C.SEED_TUNE], load_node_scores(rerun)
+    is_pilot = (a.arm, lr, a.steps) == (C.PILOT_ARM, C.base_lr(C.PILOT_ARM), C.STEPS)
+    reruns = {s: C.rerun_dir(s) / f"{task}_{model}_importances.json" for s in C.RERUN_SEEDS if is_pilot and s in scores}
+    reruns = {s: p for s, p in reruns.items() if p.exists()}
+    for s, p in reruns.items():
+        s1, s2 = scores[s], load_node_scores(p)
         diff = max(abs(s1[k] - s2[k]) for k in s1)
-        jd = {p: jaccard(top_set(s1, p, True), top_set(s2, p, True)) for p in a.pcts if top_set(s1, p, True)}
-        print(f"   max |score difference| = {diff:.3g};  Jaccard "
-              + "  ".join(f"{p:.0%}:{f3(j)}" for p, j in jd.items()))
-        print("   1.000 everywhere means reruns are exact. Anything lower is a ceiling on every overlap below.")
-        summary["determinism/max_score_diff"] = diff
-        summary.update({f"determinism/jaccard@{p:g}": j for p, j in jd.items()})
-    else:
-        print(f"   no rerun copy for this arm / lr / seed {C.SEED_TUNE} (the pilot phase makes one)")
+        jd = {q: jaccard(top_set(s1, q, noinput), top_set(s2, q, noinput)) for q in a.pcts if top_set(s1, q, noinput)}
+        print(f"   s{s}: max |score difference| = {diff:.3g};  Jaccard "
+              + "  ".join(f"{q:.0%}:{f3(j)}" for q, j in jd.items()))
+        key = "determinism" if s == C.RERUN_SEEDS[0] else f"determinism_s{s}"
+        summary[f"{key}/max_score_diff"] = diff
+        summary.update({f"{key}/jaccard@{q:g}": j for q, j in jd.items()})
+    print("   1.000 everywhere means reruns are exact. Anything lower is a ceiling on every overlap below."
+          if reruns else "   no rerun copy of these runs")
 
     # 2. performance
     print(f"\n2. Performance on validation over {len(perf)} seeds: mean +- sd [min, max]")
@@ -278,29 +311,28 @@ def main():
             summary[f"perf/{key}_mean"], summary[f"perf/{key}_sd"] = m[0], m[1]
 
     # 3 + 4. overlap across seeds and the seeds-needed check
-    print(f"\n3. Overlap across seeds (input dropped; {int(a.ci * 100)}% CI over seeds)    "
+    print(f"\n3. Overlap across seeds ({int(a.ci * 100)}% CI over seeds)    "
           f"4. Mean overlap from {a.subset} of them: sd [5%, 95%]")
     rho = spearman_mean(list(scores.items()), None, False)
     rows = []
     for p in a.pcts:
-        sets = {s: top_set(sc, p, exclude_input=True) for s, sc in scores.items()}
-        n = len(next(iter(sets.values())))
-        if n == 0:
-            print(f"   {p:5.0%}  n=0: the circuit is only the input node; skipped")
+        sets = {s: top_set(sc, p, noinput) for s, sc in scores.items()}
+        if not all(sets.values()):
+            print(f"   {p:5.0%}  an empty circuit in some seed; skipped")
             continue
-        pair = [jaccard(x, y) for x, y in itertools.combinations(sets.values(), 2)]
-        lo, hi = bootstrap_within(sets, a.n_boot, a.ci)
-        sub_sd, sub_lo, sub_hi = subset_spread(sets, a.subset)
-        rnd = expected_random_jaccard(n_scored - 1, n)
-        row = {"pct": p, "n": n, "seeds": len(sets), "mean": mean_within(sets),
-               "sd_pairs": statistics.stdev(pair) if len(pair) > 1 else 0.0, "min_pair": min(pair),
-               "ci_lo": lo, "ci_hi": hi, "random": rnd, "subset": a.subset, "subset_sd": sub_sd,
-               "subset_p5": sub_lo, "subset_p95": sub_hi, "spearman": rho}
+        row = {"pct": p, **overlap_row(sets, a, n_scored), "spearman": rho}
         rows.append(row)
-        print(f"   {p:5.0%}  n={n:<3d} J={f3(row['mean'])}  [{f3(lo)},{f3(hi)}]  pair sd {f3(row['sd_pairs'])}"
-              f"  worst pair {f3(row['min_pair'])}  random {f3(rnd)}   |  {f3(sub_sd)} [{f3(sub_lo)},{f3(sub_hi)}]")
+        print(f"   {p:5.0%}  {overlap_line(row)}")
     print(f"   Spearman rho of the full ranking, mean over pairs: {f3(rho)}")
-    write_csv(rows, f"seedvar_{tag}_overlap.csv")
+    write_csv(rows, f"seedvar_{tag}_overlap{sfx}.csv")
+    krows = []
+    for k in a.ks:
+        if k <= n_scored:
+            row = {"k": k, **overlap_row({s: top_set(sc, exclude_input=noinput, k=k) for s, sc in scores.items()},
+                                         a, n_scored)}
+            krows.append(row)
+            print(f"   k={k:<3d}  {overlap_line(row)}")
+    write_csv(krows, f"seedvar_{tag}_overlap_k{sfx}.csv")
     summary["overlap/spearman"] = rho
     for r in rows:
         for k in ("n", "mean", "ci_lo", "ci_hi", "min_pair", "random", "subset_sd"):
@@ -308,20 +340,20 @@ def main():
 
     # 5. frequency
     roles = IOI_ROLES if (task, model) == ("ioi", "gpt2") else {}
-    sets_by_p = {p: {s: top_set(sc, p, exclude_input=True) for s, sc in scores.items()} for p in a.pcts}
+    sets_by_p = {p: {s: top_set(sc, p, noinput) for s, sc in scores.items()} for p in a.pcts}
     show_pcts = [p for p in a.pcts if all(sets_by_p[p].values())]
     sets_by_p = {p: sets_by_p[p] for p in show_pcts}
     freq_by_p = {p: selection_frequency(sets_by_p[p]) for p in show_pcts}
-    rk = {s: ranks(sc) for s, sc in scores.items()}
-    comps = sorted({c for sc in scores.values() for c in sc if c != "input"},
-                   key=lambda c: statistics.mean(rk[s][c] for s in rk))
+    rk = {s: ranks(sc, noinput) for s, sc in scores.items()}
+    comps = sorted({c for sc in scores.values() for c in sc if not (noinput and c == "input")},
+                   key=lambda c: (statistics.mean(rk[s][c] for s in rk), c))
     frows = []
     for c in comps:
         r = [rk[s][c] for s in rk]
         frows.append({"component": c, "role": roles.get(c, ""), "mean_rank": statistics.mean(r),
                       "rank_sd": statistics.stdev(r) if len(r) > 1 else 0.0, "best_rank": min(r),
                       "worst_rank": max(r), **{f"freq_{p:g}": freq_by_p[p].get(c, 0) for p in show_pcts}})
-    write_csv(frows, f"seedvar_{tag}_freq.csv")
+    write_csv(frows, f"seedvar_{tag}_freq{sfx}.csv")
     S = len(scores)
     fp = a.freq_pct if a.freq_pct in freq_by_p else (show_pcts[-1] if show_pcts else None)
     print(f"\n5. Selection frequency (out of {S} seeds; rows: in any seed's top {fp:.0%} circuit)")
@@ -342,18 +374,19 @@ def main():
         print(line)
 
     # 6. trajectory
-    print(f"\n6. Trajectory at {a.traj_pct:.0%} (input dropped)")
+    print(f"\n6. Trajectory at {a.traj_pct:.0%}")
     import torch
     snaps = {}
     for s in scores:
-        p = C.node_dir(a.arm, lr, s) / f"{task}_{model}_snapshots.pt"
+        p = run_dir(s) / f"{task}_{model}_snapshots.pt"
         if p.exists():
             snaps[s] = torch.load(p, map_location="cpu", weights_only=False)
     trows = []
     if len(snaps) < 2:
         print("   fewer than two runs have snapshots (eval_mib.py --snapshot-every)")
     else:
-        trows = trajectory(snaps, a.traj_pct)
+        trows = trajectory(snaps, a.traj_pct, noinput)
+        print(f"   {len(snaps)} of {len(scores)} runs have snapshots")
         print(f"   {'step':>6s}{'across seeds':>14s}{'to final':>10s}")
     for r in trows:
         print(f"   {r['step']:6d}{f3(r['across_seeds']):>14s}{f3(r['to_final']):>10s}")
@@ -361,18 +394,19 @@ def main():
         print("   Across-seed overlap is still rising at the end: part of the seed variance may be "
               "under-training. Consider more --steps.")
     if trows:
-        write_csv(trows, f"seedvar_{tag}_traj.csv")
+        write_csv(trows, f"seedvar_{tag}_traj{sfx}.csv")
 
-    log_wandb(a, lr, task, model, n_scored, summary, rows, frows, trows, fp)
+    log_wandb(a, setting, task, model, n_scored, summary, rows, frows, trows, fp)
 
 
-def trajectory(snaps, pct):
+def trajectory(snaps, pct, exclude_input=False):
     """Per snapshot step: mean Jaccard across seeds, and of each run with its own final circuit."""
     steps = sorted(set.intersection(*(set(v["step"]) for v in snaps.values())))
-    final = {s: top_set(dict(zip(v["names"], v["scores"][-1].tolist())), pct, True) for s, v in snaps.items()}
+    final = {s: top_set(dict(zip(v["names"], v["scores"][-1].tolist())), pct, exclude_input)
+             for s, v in snaps.items()}
     trows = []
     for st in steps:
-        cur = {s: top_set(dict(zip(v["names"], v["scores"][v["step"].index(st)].tolist())), pct, True)
+        cur = {s: top_set(dict(zip(v["names"], v["scores"][v["step"].index(st)].tolist())), pct, exclude_input)
                for s, v in snaps.items()}
         trows.append({"step": st, "across_seeds": mean_within(cur),
                       "to_final": statistics.mean(jaccard(cur[s], final[s]) for s in cur)})

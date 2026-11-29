@@ -1,24 +1,30 @@
-"""Muon on the layers x heads block of a node-score vector, SGD on everything else.
+"""Muon on a block of a node-score vector, SGD on everything else.
 
-Used by the optimizer-robustness study (scripts/optim/, hypothesis H3). MAttr's node scores are
-one flat vector ``[input?] + [L*H head scores, row-major (layer, head)] + [L MLP scores]`` (the
-layout eval_mib.py unpacks with ``.view(n_layers, n_heads)``). SGD and Adam act on it
-coordinate-wise. Muon (Jordan et al., 2024) instead treats the head block as a matrix: it keeps
-a momentum buffer ``B`` and steps along ``U V^T`` from ``B = U S V^T``, i.e. it sets every
-singular value of the update to (about) one.
+Used by the optimizer study (scripts/optim/). MAttr's node scores are one flat vector
+``[input?] + [L*H head scores, row-major (layer, head)] + [L MLP scores]`` (the layout eval_mib.py
+unpacks with ``.view(n_layers, n_heads)``). SGD and Adam act on it coordinate-wise. Muon (Jordan
+et al., 2024) instead treats a block as a matrix: it keeps a momentum buffer ``B`` and steps along
+``U V^T`` from ``B = U S V^T``, i.e. it sets every singular value of the update to (about) one.
+``block_kwargs`` builds the two blocks this repo uses:
 
-Why this matters for H3. Head j of layer l and head j of layer l' are unrelated, so the
-column order of this matrix is an arbitrary labelling. Orthogonalisation is EQUIVARIANT to a
-permutation applied to all rows (or all columns) at once: ``msign(P B Q) = P msign(B) Q``. It
-is NOT equivariant to a different permutation within each row (relabelling each layer's heads
-independently), which is exactly what ``perm`` simulates. ``perm[l]`` lists, for layer l, which
-head goes in each column of the matrix Muon sees. ``make_relabel_perm`` builds one:
+``all``: the whole vector as ONE ``1 x N`` row. A row has one singular value, its norm, so
+``U V^T = B / |B|`` and Muon is gradient descent with (Nesterov) momentum and a normalized step.
+The Newton-Schulz iteration maps that singular value to the same constant at every step (0.6964
+for the reference coefficients and 5 iterations), so the step length is 0.6964 * lr whatever the
+gradient's size; ``svd`` gives exactly lr. The per-node RMS step is that over sqrt(N).
+
+``heads``: the ``layers x heads`` block, with SGD at ``rest_lr`` on the input and the MLPs. Head j
+of layer l and head j of layer l' are unrelated, so the column order of this matrix is an arbitrary
+labelling. Orthogonalisation is EQUIVARIANT to a permutation applied to all rows (or all columns)
+at once: ``msign(P B Q) = P msign(B) Q``. It is NOT equivariant to a different permutation within
+each row (relabelling each layer's heads independently), which is what ``perm`` simulates.
+``perm[l]`` lists, for layer l, which head goes in each column of the matrix Muon sees.
+``make_relabel_perm`` builds one:
 
     kind="none"    identity -- the plain layout
     kind="shared"  ONE random permutation used for every layer: a column permutation, so
-                   Muon must give the same scores as "none" (up to float error). This is
-                   the control run.
-    kind="layer"   an independent permutation for each layer: the H3 manipulation.
+                   Muon must give the same scores as "none" (up to float error)
+    kind="layer"   an independent permutation for each layer
 
 The relabelling only changes what the optimizer sees. Hooks, masks and the saved scores keep
 the original head order, so runs with different relabellings can be compared directly.
@@ -80,6 +86,24 @@ def make_relabel_perm(n_layers: int, n_heads: int, kind: str = "none",
     if kind == "layer":
         return torch.stack([torch.randperm(n_heads, generator=g) for _ in range(n_layers)])
     raise ValueError(f"unknown relabel kind {kind!r} (none | shared | layer)")
+
+
+def block_kwargs(block: str, *, total: int, n_layers: int, n_heads: int, head_offset: int,
+                 rest_lr: Optional[float] = None, relabel: str = "none", relabel_seed: int = 0) -> dict:
+    """BlockMuon's block_offset / block_shape / rest_lr / perm for the ``all`` or ``heads`` block.
+
+    ``head_offset`` is where the head scores start in the vector (1 with an input node, else 0).
+    """
+    if block == "all":
+        if rest_lr is not None or relabel != "none":
+            raise ValueError("block 'all' covers every score, so it takes no rest_lr and no relabelling")
+        return {"block_offset": 0, "block_shape": (1, total), "rest_lr": 0.0, "perm": None}
+    if block == "heads":
+        if rest_lr is None:
+            raise ValueError("block 'heads' needs rest_lr, the SGD lr of the scores outside it")
+        return {"block_offset": head_offset, "block_shape": (n_layers, n_heads), "rest_lr": rest_lr,
+                "perm": make_relabel_perm(n_layers, n_heads, relabel, relabel_seed)}
+    raise ValueError(f"unknown Muon block {block!r} (all | heads)")
 
 
 class BlockMuon(torch.optim.Optimizer):

@@ -1,40 +1,36 @@
-"""Do different optimizers (or relabellings, or reruns) select the same circuit? CPU only.
+"""Do different optimizers, or learning rates, select the same circuit? CPU only.
 
-    python scripts/optim/overlap.py h1      [--pcts 0.01 0.02 0.05] [--include-input] [--margin 0.1]
-    python scripts/optim/overlap.py h3      [--only heads]
-    python scripts/optim/overlap.py h2      [--ks 100 1000 10000]
-    python scripts/optim/overlap.py rerun                       # smoke: GPU determinism floor
+    python scripts/optim/overlap.py compare [--pcts 0.1 0.2] [--arms sgd adam8] [--exclude-input]
+    python scripts/optim/overlap.py rerun                       # is the same seed, run twice, exact?
 
 Circuits follow MIB's rule exactly: the top int(pct * n_scored) nodes by signed score
-(absolute=False, as in eval_mib.py), with the input node counted. Then, by default, the input
-node (the embeddings) is removed before comparing; --include-input keeps it.
-Overlap is the Jaccard index of two such circuits.
+(absolute=False, as in eval_mib.py), input node included. --exclude-input drops the input node
+after selection and writes to files ending in _noinput. Overlap is the Jaccard index.
 
-h1. For each cell, size and pair of arms (G, H):
+compare. A setting is an (arm, lr). For each cell, size and pair of settings (G, H):
   W_G      mean Jaccard over pairs of G's runs (all pairs have different seeds)
   C_GH     mean Jaccard over (G run, H run) pairs with DIFFERENT seeds. Same-seed pairs share
            data order and k draws (configs.py), so including them would favour the cross pairs.
            They are reported separately as `cross_paired`.
-  gap      (W_G + W_H) / 2 - C_GH. A positive gap means the two optimizers agree less with each
+  gap      (W_G + W_H) / 2 - C_GH. A positive gap means the two settings agree less with each
            other than with themselves.
-  CI       bootstrap over runs: each arm's runs are resampled with replacement, independently.
-H1 counts as supported at a size when the CI (90% by default, i.e. TOST at alpha = 0.05) lies
-inside [-margin, margin], and only at sizes where both arms pass the validation performance
-gate: mean faithfulness >= --perf-min for both, and |difference| <= --perf-tol. The pooled row
-averages the gap over the eligible cells, resampling each cell independently.
+  CI       bootstrap over runs: each setting's runs are resampled with replacement, independently.
+  result   `changed` if the CI (90% by default) lies above 0, `negative` if below, else
+           `not detected`. With five seeds this detects one systematically swapped component
+           (README.md), so read the size of the gap too. `not detected` is not evidence that the
+           settings agree.
+  extra_swapped   the gap as components of the k-node circuit: how many more differ between two
+           runs of G and H than between two runs of one setting.
+Each row also has both settings' CPR and faithfulness. A setting that trained badly selects
+different components for a dull reason, so compare only settings that perform alike.
 
-h3. Muon on IOI / GPT-2: the overlap between relabellings at a fixed seed (the identity
-layout plus the per-layer relabellings), against the overlap between seeds at the identity
-layout. The shared-permutation control should overlap the identity layout completely.
+Pair kinds: `optimizer` (two arms, each at its base lr), `lr` (one arm, two lrs) and `mixed` (two
+arms, other lrs). The last summary asks whether an optimizer effect persists across lrs.
 
-h2. The h1 statistics on neuron score vectors (eval_sva .scores.pt), at absolute sizes --ks.
-There is no performance gate yet.
-
-Writes CSVs to $MATTR_OPTIM_RESULTS/analysis/ and prints a summary.
+Writes analysis/compare.csv and prints the PRIMARY_PCTS rows.
 """
 import argparse
 import csv
-import glob
 import itertools
 import json
 import math
@@ -138,44 +134,45 @@ class GapCell:
         c = _mean_cross(self.JAB, self.sa, self.sb, ia, ib)
         return (wa + wb) / 2 - c
 
-    def resample(self, rng):
-        return self.gap(rng.integers(0, self.na, self.na), rng.integers(0, self.nb, self.nb))
+    def gaps(self, ia, ib):
+        """gap() for many resamples at once: ia and ib are (B, n) index arrays."""
+        def within(J, seeds, idx):
+            sd = seeds[idx]
+            ok = np.triu(np.ones((idx.shape[1],) * 2, bool), 1) & (sd[:, :, None] != sd[:, None, :])
+            return _masked_mean(J[idx[:, :, None], idx[:, None, :]], ok)
+        sa, sb = self.sa[ia], self.sb[ib]
+        cross = _masked_mean(self.JAB[ia[:, :, None], ib[:, None, :]], sa[:, :, None] != sb[:, None, :])
+        return (within(self.JA, self.sa, ia) + within(self.JB, self.sb, ib)) / 2 - cross
 
 
-def _ci(est, reps, ci):
-    reps = np.asarray(reps, float)
-    reps = reps[np.isfinite(reps)]
+def _masked_mean(X, ok):
+    """Mean of X over ok in each (B, n, m) slice; NaN where ok is empty."""
+    n = ok.sum((1, 2))
+    return np.where(n > 0, (X * ok).sum((1, 2)) / np.maximum(n, 1), np.nan)
+
+
+def bootstrap_gap(a, b, n_boot=10000, ci=0.9, seed=0):
+    """(gap, lo, hi): the within-minus-cross gap for two settings and its bootstrap CI."""
+    cell = GapCell(a, b)
+    rng = np.random.default_rng(seed)
+    reps = cell.gaps(rng.integers(0, cell.na, (n_boot, cell.na)), rng.integers(0, cell.nb, (n_boot, cell.nb)))
+    est, reps = cell.gap(), reps[np.isfinite(reps)]
     if not reps.size:
         return est, float("nan"), float("nan")
     lo, hi = np.percentile(reps, [50 * (1 - ci), 50 * (1 + ci)])
     return est, float(lo), float(hi)
 
 
-def bootstrap_gap(a, b, n_boot=10000, ci=0.9, seed=0):
-    """(gap, lo, hi): the within-minus-cross gap for two arms and its bootstrap CI."""
-    cell = GapCell(a, b)
-    rng = np.random.default_rng(seed)
-    return _ci(cell.gap(), [cell.resample(rng) for _ in range(n_boot)], ci)
-
-
-def bootstrap_gap_pooled(cells, n_boot=10000, ci=0.9, seed=0):
-    """Mean gap over GapCells; each replicate resamples every cell independently."""
-    if not cells:
-        return float("nan"), float("nan"), float("nan")
-    rng = np.random.default_rng(seed)
-    est = float(np.mean([c.gap() for c in cells]))
-    reps = [np.mean([c.resample(rng) for c in cells]) for _ in range(n_boot)]
-    return _ci(est, reps, ci)
-
-
-def decide(lo, hi, margin):
+def decide(lo, hi):
+    """The report's rule: the circuit changed if the CI of the gap excludes 0."""
     if not (math.isfinite(lo) and math.isfinite(hi)):
         return "n/a"
-    if -margin <= lo and hi <= margin:
-        return "equivalent"
-    if lo > 0:
-        return "cross<within"
-    return "inconclusive"
+    return "changed" if lo > 0 else "negative" if hi < 0 else "not detected"
+
+
+def swapped(J, k):
+    """Components of a k-node circuit that differ between two circuits of Jaccard J."""
+    return k * (1 - J) / (1 + J)
 
 
 # --- loading runs ---------------------------------------------------------------------------
@@ -199,6 +196,11 @@ def load_perf(run_dir, task, model, split="validation"):
     return {"faith": {p_: float(v) for p_, v in zip(C.MIB_PCTS, r["faithfulnesses"])},
             "acc": {p_: float(v) for p_, v in zip(C.MIB_PCTS, acc)},
             "cpr": num(r.get("area_under")), "compactness": num(r.get("acc_auc"))}
+
+
+def suffix(exclude_input, only="all"):
+    """File-name suffix of a convention, so tables made under different ones never share a name."""
+    return ("_noinput" if exclude_input else "") + ("" if only == "all" else f"_{only}")
 
 
 def node_runs(dir_of_seed, task, model, seeds=None):
@@ -252,202 +254,118 @@ def f3(x):
 # --- modes -----------------------------------------------------------------------------------
 
 
-def run_h1(a):
-    arms = {arm: (lambda s, arm=arm: C.node_dir(arm, C.TUNED_LR[arm], s)) for arm in a.arms}
-    rows, pooled = [], {}
+def pair_kind(ga, gb):
+    """optimizer | lr | mixed, for two (arm, lr) settings."""
+    if ga[0] == gb[0]:
+        return "lr"
+    return "optimizer" if all(lr == C.base_lr(arm) for arm, lr in (ga, gb)) else "mixed"
+
+
+def _mean(xs):
+    xs = [x for x in xs if math.isfinite(x)]
+    return float(np.mean(xs)) if xs else float("nan")
+
+
+def compare_cell(runs, a, task, model):
+    """Rows for every pair of settings in one cell. runs: {(arm, lr): [(seed, scores, perf)]}."""
+    rows = []
+    for ga, gb in itertools.combinations(runs, 2):
+        ra, rb = runs[ga], runs[gb]
+        n_scored = len(ra[0][1])
+        for pct in a.pcts:
+            sa, sb = ([(s, top_set(x, pct, a.exclude_input)) for s, x, _ in r] for r in (ra, rb))
+            k = circuit_size(pct, n_scored)
+            if not all(x for _, x in sa + sb):
+                continue
+            n = len(sa[0][1])          # k, or k - 1 where the input node was in it and dropped
+            est, lo, hi = bootstrap_gap(sa, sb, a.n_boot, a.ci, a.boot_seed)
+            wa, wb, cross = mean_within(sa), mean_within(sb), mean_cross(sa, sb)
+            perf = {}
+            for side, r in (("a", ra), ("b", rb)):
+                pfs = [pf for _, _, pf in r if pf]
+                perf[f"cpr_{side}"] = _mean([pf["cpr"] for pf in pfs])
+                perf[f"faith_{side}"] = _mean([pf["faith"][pct] for pf in pfs if pct in pf["faith"]])
+            rows.append({"task": task, "model": model, "kind": pair_kind(ga, gb),
+                         "a": C.setting_name(*ga), "b": C.setting_name(*gb), "pct": pct, "k": k,
+                         "primary": pct in C.PRIMARY_PCTS, "runs_a": len(ra), "runs_b": len(rb),
+                         "within_a": wa, "within_b": wb, "cross": cross,
+                         "cross_paired": mean_cross(sa, sb, same_seed=True),
+                         "random": expected_random_jaccard(n_scored - a.exclude_input, n),
+                         "gap": est, "gap_lo": lo, "gap_hi": hi, "result": decide(lo, hi),
+                         "extra_swapped": swapped(cross, n) - swapped((wa + wb) / 2, n), **perf})
+    return rows
+
+
+def run_compare(a):
+    rows = []
     for task, model in C.CELLS:
-        runs = {arm: [(s, restrict(sc, a.only), pf) for s, sc, pf in node_runs(f, task, model)]
-                for arm, f in arms.items()}
-        have = {arm: len(r) for arm, r in runs.items()}
-        if min(have.values()) < 2:
-            print(f"{task}/{model}: skipped, runs per arm {have}")
-            continue
-        base = {}
-        for b in C.BASELINES:
-            p = C.baseline_importances(b, task, model)
-            if p.exists():
-                base[b] = restrict(load_node_scores(p), a.only)
-        n_scored = len(next(iter(runs.values()))[0][1])
-        for ga, gb in itertools.combinations(a.arms, 2):
-            sp_w = (spearman_mean([(s, x) for s, x, _ in runs[ga]], None, False)
-                    + spearman_mean([(s, x) for s, x, _ in runs[gb]], None, False)) / 2
-            sp_c = spearman_mean([(s, x) for s, x, _ in runs[ga]], [(s, x) for s, x, _ in runs[gb]], True)
-            for pct in a.pcts:
-                sets = {g: {s: top_set(x, pct, a.exclude_input) for s, x, _ in runs[g]} for g in (ga, gb)}
-                n = len(next(iter(sets[ga].values())))
-                if n == 0:
-                    continue
-                cell = GapCell(sets[ga], sets[gb])
-                est, lo, hi = bootstrap_gap(sets[ga], sets[gb], a.n_boot, a.ci, a.boot_seed)
-                fa = [pf["faith"][pct] for _, _, pf in runs[ga] if pf and pct in pf["faith"]]
-                fb = [pf["faith"][pct] for _, _, pf in runs[gb] if pf and pct in pf["faith"]]
-                ma = float(np.mean(fa)) if fa else float("nan")
-                mb = float(np.mean(fb)) if fb else float("nan")
-                eligible = (a.no_gate or (min(ma, mb) >= a.perf_min and abs(ma - mb) <= a.perf_tol))
-                row = {"task": task, "model": model, "arm_a": ga, "arm_b": gb, "pct": pct, "n": n,
-                       "runs_a": have[ga], "runs_b": have[gb],
-                       "within_a": mean_within(sets[ga]), "within_b": mean_within(sets[gb]),
-                       "cross": mean_cross(sets[ga], sets[gb]),
-                       "cross_paired": mean_cross(sets[ga], sets[gb], same_seed=True),
-                       "random": expected_random_jaccard(n_scored - (1 if a.exclude_input else 0),
-                                                         n - (0 if a.exclude_input else 0)),
-                       "gap": est, "gap_lo": lo, "gap_hi": hi,
-                       "faith_a": ma, "faith_b": mb, "eligible": eligible,
-                       "decision": decide(lo, hi, a.margin) if eligible else "not eligible",
-                       "spearman_within": sp_w, "spearman_cross": sp_c}
-                for b, sc in base.items():
-                    bs = top_set(sc, pct, a.exclude_input)
-                    for g in (ga, gb):
-                        row[f"J_{g}_{b}"] = float(np.mean([jaccard(x, bs) for x in sets[g].values()]))
-                rows.append(row)
-                if eligible:
-                    pooled.setdefault((ga, gb, pct), []).append(cell)
-    print(f"\n=== H1: within- vs cross-optimizer overlap (Jaccard; {int(a.ci * 100)}% CI; margin {a.margin}) ===")
-    print(f"{'cell':18s}{'pair':14s}{'size':>6s}{'n':>4s}{'W_a':>7s}{'W_b':>7s}{'cross':>7s}"
-          f"{'rand':>7s}{'gap':>7s}{'  CI':>16s}  decision")
-    for r in rows:
-        print(f"{r['task'] + '/' + r['model']:18s}{r['arm_a'] + '-' + r['arm_b']:14s}{r['pct']:6.0%}{r['n']:4d}"
-              f"{f3(r['within_a'])}{f3(r['within_b'])}{f3(r['cross'])}{f3(r['random'])}{f3(r['gap'])}"
-              f"  [{f3(r['gap_lo'])},{f3(r['gap_hi'])}]  {r['decision']}")
-    print("\npooled over eligible cells:")
-    prow = []
-    for (ga, gb, pct), cells in sorted(pooled.items()):
-        est, lo, hi = bootstrap_gap_pooled(cells, a.n_boot, a.ci, a.boot_seed)
-        d = decide(lo, hi, a.margin)
-        prow.append({"arm_a": ga, "arm_b": gb, "pct": pct, "cells": len(cells), "gap": est,
-                     "gap_lo": lo, "gap_hi": hi, "decision": d})
-        print(f"  {ga + '-' + gb:14s}{pct:6.0%}  cells={len(cells)}  gap={f3(est)}  [{f3(lo)},{f3(hi)}]  {d}")
-    sfx = ("" if a.exclude_input else "_withinput") + ("" if a.only == "all" else f"_{a.only}")
-    write_csv(rows, f"h1_overlap{sfx}.csv")
-    write_csv(prow, f"h1_pooled{sfx}.csv")
-
-
-def run_h3(a):
-    task, model = C.H3_CELL
-    lr = C.MUON_TUNED_LR
-    by = {}
-    for relabel, r in C.RELABELS:
-        for s, sc, _ in node_runs(lambda s: C.muon_dir(lr, relabel, r, s), task, model):
-            by[(relabel, r, s)] = restrict(sc, a.only)
-    if not by:
-        print("no Muon runs found")
+        runs = {}
+        for arm, lr in C.settings(a.arms):
+            r = [(s, restrict(sc, a.only), pf)
+                 for s, sc, pf in node_runs(lambda s: C.node_dir(arm, lr, s), task, model, a.seeds)]
+            if len(r) >= 2:
+                runs[(arm, lr)] = r
+            if len(r) < len(a.seeds):
+                print(f"{task}/{model} {C.setting_name(arm, lr)}: {len(r)} of {len(a.seeds)} seeds")
+        rows += compare_cell(runs, a, task, model)
+    if not rows:
+        print("no pair of settings has two finished runs each")
         return
-    rows = []
-    rng = np.random.default_rng(a.boot_seed)
-    seeds = sorted({s for _, _, s in by})
-    for pct in a.pcts:
-        sets = {k: top_set(v, pct, a.exclude_input) for k, v in by.items()}
-        relab = {}       # seed -> mean J over pairs of {identity, layer relabellings}
-        for s in seeds:
-            group = [sets[k] for k in sets if k[2] == s and k[0] in ("none", "layer")]
-            if len(group) >= 2:
-                relab[s] = float(np.mean([jaccard(x, y) for x, y in itertools.combinations(group, 2)]))
-        ident = {s: sets[("none", 0, s)] for s in seeds if ("none", 0, s) in sets}
-        shared = [jaccard(sets[("none", 0, s)], sets[k]) for k in sets if k[0] == "shared"
-                  for s in [k[2]] if ("none", 0, s) in sets]
-        j_relab = float(np.mean(list(relab.values()))) if relab else float("nan")
-        j_seed = mean_within(ident) if len(ident) >= 2 else float("nan")
-        reps = []
-        for _ in range(a.n_boot):           # resample training seeds
-            pick = rng.choice(seeds, len(seeds))
-            jr = np.mean([relab[s] for s in pick if s in relab]) if relab else np.nan
-            xs = [(s, ident[s]) for s in pick if s in ident]
-            reps.append(mean_within(xs) - jr if len(xs) >= 2 else np.nan)
-        est, lo, hi = _ci(j_seed - j_relab, reps, a.ci)
-        rows.append({"pct": pct, "n": len(next(iter(sets.values()))), "J_across_relabel": j_relab,
-                     "J_across_seed": j_seed, "seed_minus_relabel": est, "lo": lo, "hi": hi,
-                     "J_shared_control": float(np.mean(shared)) if shared else float("nan"),
-                     "seeds": len(seeds)})
-    print(f"\n=== H3: Muon on {task}/{model}, lr {lr} (only={a.only}) ===")
-    print(f"{'size':>6s}{'n':>4s}{'J relab':>9s}{'J seed':>8s}{'seed-relab':>12s}{'  CI':>16s}{'shared':>8s}")
+    print(f"\n{int(a.ci * 100)}% CI of the gap (within - cross Jaccard); changed = CI above 0; "
+          f"input node {'dropped' if a.exclude_input else 'included'}")
+    for kind, title in (("optimizer", "Optimizers at their base lr"), ("lr", "Learning rates within one optimizer")):
+        print(f"\n=== {title} ===")
+        print(f"{'cell':14s}{'a':14s}{'b':14s}{'size':>5s}{'k':>4s}{'W_a':>7s}{'W_b':>7s}{'cross':>7s}{'rand':>7s}"
+              f"{'gap':>8s}{'CI':>18s}{'swapped':>9s}{'CPR a':>8s}{'CPR b':>7s}  result")
+        for r in rows:
+            if r["kind"] == kind and (r["primary"] or not set(a.pcts) & set(C.PRIMARY_PCTS)):
+                print(f"{r['task'] + '/' + r['model']:14s}{r['a']:14s}{r['b']:14s}{r['pct']:5.0%}{r['k']:4d}"
+                      f"{f3(r['within_a'])} {f3(r['within_b'])} {f3(r['cross'])} {f3(r['random'])}  {f3(r['gap'])}"
+                      f"  [{f3(r['gap_lo'])},{f3(r['gap_hi'])}]{r['extra_swapped']:9.1f}"
+                      f"  {f3(r['cpr_a'])} {f3(r['cpr_b'])}  {r['result']}")
+    print("\n=== Does an optimizer effect persist across learning rates? (all lr combinations of two arms) ===")
+    arm_of = {C.setting_name(arm, lr): arm for arm, lr in C.settings()}
+    groups = {}
     for r in rows:
-        print(f"{r['pct']:6.0%}{r['n']:4d}{f3(r['J_across_relabel']):>9s}{f3(r['J_across_seed']):>8s}"
-              f"{f3(r['seed_minus_relabel']):>12s}  [{f3(r['lo'])},{f3(r['hi'])}]{f3(r['J_shared_control']):>8s}")
-    print("J relab < 1 means the arbitrary head order changes Muon's circuit (H3). seed-relab near or"
-          " below 0 means relabelling moves it as much as reseeding does. The shared control should be 1.")
-    write_csv(rows, f"h3_overlap{'' if a.only == 'all' else '_' + a.only}.csv")
-
-
-def run_h2(a):
-    import torch
-    runs = {}
-    for arm in a.arms:
-        for s in C.SEEDS:
-            g = sorted(glob.glob(str(C.neuron_dir(arm, C.H2_TUNED_LR[arm], s) / "addition_llama3_mlp_*.scores.pt")))
-            if g:
-                runs.setdefault(arm, []).append((s, torch.load(g[0], map_location="cpu").float()))
-    rows = []
-    for ga, gb in itertools.combinations(a.arms, 2):
-        if len(runs.get(ga, [])) < 2 or len(runs.get(gb, [])) < 2:
-            print(f"{ga}-{gb}: not enough neuron runs ({len(runs.get(ga, []))}, {len(runs.get(gb, []))})")
-            continue
-        N = runs[ga][0][1].numel()
-        for k in a.ks:
-            sets = {g: {s: frozenset(v.topk(k).indices.tolist()) for s, v in runs[g]} for g in (ga, gb)}
-            est, lo, hi = bootstrap_gap(sets[ga], sets[gb], a.n_boot, a.ci, a.boot_seed)
-            rows.append({"arm_a": ga, "arm_b": gb, "k": k, "within_a": mean_within(sets[ga]),
-                         "within_b": mean_within(sets[gb]), "cross": mean_cross(sets[ga], sets[gb]),
-                         "random": expected_random_jaccard(N, k), "gap": est, "gap_lo": lo, "gap_hi": hi,
-                         "decision": decide(lo, hi, a.margin)})
-    print("\n=== H2: neuron-level overlap (addition / Llama-3.1-8B MLP; no performance gate) ===")
-    for r in rows:
-        print(f"  {r['arm_a'] + '-' + r['arm_b']:14s}k={r['k']:<7d}W_a={f3(r['within_a'])} W_b={f3(r['within_b'])} "
-              f"cross={f3(r['cross'])} gap={f3(r['gap'])} [{f3(r['gap_lo'])},{f3(r['gap_hi'])}] {r['decision']}")
-    print("H2 predicts the adam2-sgd cross overlap is larger than the adam8-sgd one.")
-    write_csv(rows, "h2_overlap.csv")
+        if r["kind"] != "lr" and r["primary"]:
+            groups.setdefault((r["task"], r["model"], arm_of[r["a"]], arm_of[r["b"]], r["pct"]), []).append(r)
+    for (t, m, x, y, pct), rs in groups.items():
+        gaps = sorted(r["gap"] for r in rs)
+        print(f"{t + '/' + m:14s}{x + ' - ' + y:16s}{pct:5.0%}  changed in {sum(r['result'] == 'changed' for r in rs)} of "
+              f"{len(rs)} lr combinations; gap {f3(gaps[0])} to {f3(gaps[-1])}")
+    write_csv(rows, f"compare{suffix(a.exclude_input, a.only)}.csv")
 
 
 def run_rerun(a):
-    import torch
-    task, model = C.H3_CELL
-    pairs = [("adam8 rerun", C.node_dir("adam8", C.TUNED_LR["adam8"], C.SEED_TUNE), C.rerun_dir()),
-             ("muon none vs shared1", C.muon_dir(C.MUON_TUNED_LR, "none", 0, C.SEED_TUNE),
-              C.muon_dir(C.MUON_TUNED_LR, "shared", 1, C.SEED_TUNE))]
-    for label, d1, d2 in pairs:
-        p1, p2 = d1 / f"{task}_{model}_importances.json", d2 / f"{task}_{model}_importances.json"
-        if not (p1.exists() and p2.exists()):
-            print(f"{label}: missing {p1 if not p1.exists() else p2}")
-            continue
-        s1, s2 = load_node_scores(p1), load_node_scores(p2)
-        diff = max(abs(s1[k] - s2[k]) for k in s1)
-        js = "  ".join(f"{p:.0%}:{jaccard(top_set(s1, p), top_set(s2, p)):.2f}" for p in a.pcts)
-        print(f"{label:24s} max|score diff|={diff:.3g}  Jaccard {js}")
-        t1, t2 = d1 / f"{task}_{model}_snapshots.pt", d2 / f"{task}_{model}_snapshots.pt"
-        if t1.exists() and t2.exists():
-            x = torch.load(t1, map_location="cpu", weights_only=False)["scores"]
-            y = torch.load(t2, map_location="cpu", weights_only=False)["scores"]
-            print(f"{'':24s} max|snapshot diff| per snapshot: "
-                  + " ".join(f"{float((u - v).abs().max()):.1e}" for u, v in zip(x, y)))
-    print("Both should be ~1.0. A rerun Jaccard below 1 is the floor GPU nondeterminism sets for every"
-          " other comparison.")
+    for task, model in C.CELLS:
+        for seed in C.RERUN_SEEDS:
+            d1, d2 = C.node_dir(C.PILOT_ARM, C.base_lr(C.PILOT_ARM), seed), C.rerun_dir(seed)
+            p1, p2 = (d / f"{task}_{model}_importances.json" for d in (d1, d2))
+            if not (p1.exists() and p2.exists()):
+                print(f"{task}/{model} s{seed}: missing {p1 if not p1.exists() else p2}")
+                continue
+            s1, s2 = load_node_scores(p1), load_node_scores(p2)
+            js = "  ".join(f"{p:.0%}:{jaccard(top_set(s1, p), top_set(s2, p)):.2f}" for p in a.pcts)
+            print(f"{task}/{model} s{seed}: max|score diff| = {max(abs(s1[k] - s2[k]) for k in s1):.3g}  Jaccard {js}")
+    print("A rerun that is not exact sets a ceiling on every overlap. For seed 10000 it also compares this "
+          "pipeline with the launcher that made Yulu's runs.")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["h1", "h2", "h3", "rerun"])
-    ap.add_argument("--arms", nargs="+", default=list(C.ARMS))
+    ap.add_argument("mode", choices=["compare", "rerun"])
+    ap.add_argument("--arms", nargs="+", default=list(C.ARMS), choices=list(C.ARMS))
+    ap.add_argument("--seeds", nargs="+", type=int, default=list(C.SEEDS))
     ap.add_argument("--pcts", nargs="+", type=float, default=list(C.COMPARE_PCTS))
-    ap.add_argument("--ks", nargs="+", type=int, default=list(C.H2_KS))
-    ap.add_argument("--include-input", action="store_true",
-                    help="keep the input node in the compared circuits. By default it is dropped "
-                         "after selection: it is the embeddings, not a mechanism component, and "
-                         "whether it makes the cut moves faithfulness a lot at small sizes")
+    ap.add_argument("--exclude-input", action="store_true",
+                    help="drop the input node from the compared circuits, after selection")
     ap.add_argument("--only", default="all", choices=["all", "heads", "mlps"],
                     help="rank only heads (or MLPs); circuit sizes are then fractions of that set")
     ap.add_argument("--n-boot", type=int, default=10000)
     ap.add_argument("--ci", type=float, default=0.90)
     ap.add_argument("--boot-seed", type=int, default=0)
-    ap.add_argument("--margin", type=float, default=0.1, help="equivalence margin on the Jaccard gap")
-    ap.add_argument("--perf-min", type=float, default=0.5,
-                    help="gate: both arms' mean validation faithfulness at the size must reach this")
-    ap.add_argument("--perf-tol", type=float, default=0.1,
-                    help="gate: and differ by at most this")
-    ap.add_argument("--no-gate", action="store_true", help="compare at every size (exploration only)")
     a = ap.parse_args()
-    a.exclude_input = not a.include_input
-    if a.mode == "h2" and a.arms == list(C.ARMS):
-        a.arms = list(C.H2_ARMS)
-    {"h1": run_h1, "h2": run_h2, "h3": run_h3, "rerun": run_rerun}[a.mode](a)
+    {"compare": run_compare, "rerun": run_rerun}[a.mode](a)
 
 
 if __name__ == "__main__":

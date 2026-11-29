@@ -72,11 +72,10 @@ def learn_scores(
     Jacobian and with the recomputation of intervened parents attached. Same per-step cost as
     learning (one forward + backward); no learning rate.
 
-    ``optimizer="muon"`` (2026-11, scripts/optim H3): ``muon.BlockMuon``, i.e. Muon on the
-    layers x heads block and SGD at ``muon_kw["rest_lr"]`` on the other coordinates.
-    ``muon_kw`` holds the rest of BlockMuon's keyword arguments (``block_offset``,
-    ``block_shape``, and optionally ``momentum``, ``nesterov``, ``ortho``, ``perm``). ``lr`` is
-    the head-block learning rate.
+    ``optimizer="muon"`` (2026-11, scripts/optim): ``muon.BlockMuon``, i.e. Muon on one block of
+    the scores and SGD at ``muon_kw["rest_lr"]`` on the other coordinates (none, if the block is
+    the whole vector). ``muon_kw`` holds BlockMuon's keyword arguments other than ``lr``;
+    ``muon.block_kwargs`` builds the block ones. ``lr`` is the block's learning rate.
 
     ``on_opt_step(step, optimizer)`` runs right after each ``optimizer.step()``. ``scores.grad``
     still holds that step's gradient and the optimizer state is current, so callers can

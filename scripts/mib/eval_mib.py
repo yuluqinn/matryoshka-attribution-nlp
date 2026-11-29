@@ -37,14 +37,19 @@ logger = logging.getLogger(__name__)
 MODEL_FULLNAMES = {
     "gpt2": "gpt2",
     "qwen2.5": "Qwen/Qwen2.5-0.5B",
+    "qwen2.5-7b": "Qwen/Qwen2.5-7B",      # not a MIB model: scripts/optim's larger-model cell
     "gemma2": "google/gemma-2-2b",
     "llama3": "meta-llama/Llama-3.1-8B",
 }
+# Loaded in bf16 (gpt2 is fp32). Large ones go straight to the GPU with device_map="auto".
+BF16_MODELS = ("gemma2", "llama3", "qwen2.5", "qwen2.5-7b")
+DEVICE_MAP_MODELS = ("gemma2", "llama3", "qwen2.5-7b")
 
 # Map to transformer_lens names
 MODEL_TL_NAMES = {
     "gpt2": "gpt2-small",
     "qwen2.5": "Qwen/Qwen2.5-0.5B",
+    "qwen2.5-7b": "Qwen/Qwen2.5-7B",
     "gemma2": "google/gemma-2-2b",
     "llama3": "meta-llama/Llama-3.1-8B",
 }
@@ -93,20 +98,22 @@ def main():
                              "non-default value in --output -- it is not in any filename.")
     parser.add_argument("--optimizer", type=str, default="adam", choices=["adam", "sgd", "none", "muon"],
                         help="Mask-score optimizer (sgd accumulates raw g*delta; adam normalizes; "
-                             "muon = Muon on the layers x heads block + SGD at --muon-rest-lr "
-                             "elsewhere, see matryoshka_attribution/muon.py).")
-    # Optimizer-robustness study (scripts/optim/README.md). Every flag below is inert unless it
+                             "muon = Muon on --muon-block, see matryoshka_attribution/muon.py).")
+    # Optimizer study (scripts/optim/README.md). Every flag below is inert unless it
     # is set, so runs that do not pass them behave exactly as before.
+    parser.add_argument("--muon-block", default="all", choices=["all", "heads"],
+                        help="muon: what Muon sees as a matrix. all = every score as one 1 x N row "
+                             "(normalized momentum); heads = the layers x heads block, with SGD at "
+                             "--muon-rest-lr on the input and MLPs. --lr is the block's lr.")
     parser.add_argument("--muon-rest-lr", type=float, default=None,
-                        help="muon: SGD lr for the coordinates outside the head block (input, MLPs). "
-                             "Required with --optimizer muon; --lr is the head-block lr.")
+                        help="muon: SGD lr outside the block. Required with --muon-block heads")
     parser.add_argument("--muon-momentum", type=float, default=0.95)
     parser.add_argument("--muon-ortho", default="ns5", choices=["ns5", "svd"],
                         help="muon: Newton-Schulz (reference Muon) or exact polar factor")
     parser.add_argument("--muon-relabel", default="none", choices=["none", "shared", "layer"],
-                        help="muon: relabel heads within each layer as the optimizer sees them. "
-                             "shared = one permutation for all layers (control, must match none); "
-                             "layer = an independent permutation per layer (H3)")
+                        help="--muon-block heads: relabel heads within each layer as the optimizer "
+                             "sees them. shared = one permutation for all layers (control, must "
+                             "match none); layer = an independent permutation per layer")
     parser.add_argument("--muon-relabel-seed", type=int, default=0,
                         help="seed for --muon-relabel (its own generator; the global RNG is untouched)")
     parser.add_argument("--snapshot-every", type=int, default=0, metavar="N",
@@ -185,8 +192,11 @@ def main():
     args = parser.parse_args()
     if args.model is None or args.task is None:
         parser.error("--model and --task are required (via CLI or config)")
-    if args.optimizer == "muon" and args.muon_rest_lr is None:
-        parser.error("--optimizer muon needs --muon-rest-lr (the SGD lr outside the head block)")
+    if args.optimizer == "muon":
+        if args.muon_block == "heads" and args.muon_rest_lr is None:
+            parser.error("--muon-block heads needs --muon-rest-lr (the SGD lr outside the block)")
+        if args.muon_block == "all" and (args.muon_rest_lr is not None or args.muon_relabel != "none"):
+            parser.error("--muon-rest-lr and --muon-relabel only apply to --muon-block heads")
 
     # W&B init. Project defaults to l2a-mib (one project per dataset, wandb_util.PROJECTS);
     # it used to default to "circuits", which pooled these with unrelated runs.
@@ -223,11 +233,11 @@ def main():
     _dtype_kw = "dtype" if int(_tf.__version__.split(".")[0]) >= 5 else "torch_dtype"
     hf_model = AutoModelForCausalLM.from_pretrained(
         hf_model_name,
-        device_map="auto" if args.model in ("gemma2", "llama3") else None,
+        device_map="auto" if args.model in DEVICE_MAP_MODELS else None,
         **{_dtype_kw: torch.bfloat16
-           if args.model in ("gemma2", "llama3", "qwen2.5") else torch.float32},
+           if args.model in BF16_MODELS else torch.float32},
     )
-    if args.model not in ("gemma2", "llama3"):
+    if args.model not in DEVICE_MAP_MODELS:
         hf_model = hf_model.to(device)
     hf_model.eval()
     for p in hf_model.parameters():
@@ -344,7 +354,7 @@ def main():
             {"loss": lv, "k": k, "k_frac": k / total}, step=step)
 
     # Score layout (eval_mib's own unpacking below): [input?] + L*H heads (row-major) + L MLPs.
-    # The Muon head block and the snapshot node names both depend on it, so check it holds
+    # Muon's head block and the snapshot node names both depend on it, so check it holds
     # before relying on it. Runs that use neither feature skip the check.
     off = 1 if args.include_input else 0
     n_layers, n_heads = hooker.num_layers, hooker.num_heads
@@ -358,13 +368,14 @@ def main():
 
     muon_kw = None
     if args.optimizer == "muon":
-        from matryoshka_attribution.muon import make_relabel_perm
-        perm = make_relabel_perm(n_layers, n_heads, args.muon_relabel, args.muon_relabel_seed)
-        muon_kw = {"rest_lr": args.muon_rest_lr, "block_offset": off,
-                   "block_shape": (n_layers, n_heads), "momentum": args.muon_momentum,
-                   "ortho": args.muon_ortho, "perm": perm}
-        logger.info("Muon on the %dx%d head block (relabel=%s, seed=%d), SGD lr %g elsewhere",
-                    n_layers, n_heads, args.muon_relabel, args.muon_relabel_seed, args.muon_rest_lr)
+        from matryoshka_attribution.muon import block_kwargs
+        muon_kw = block_kwargs(args.muon_block, total=total, n_layers=n_layers, n_heads=n_heads,
+                               head_offset=off, rest_lr=args.muon_rest_lr,
+                               relabel=args.muon_relabel, relabel_seed=args.muon_relabel_seed)
+        muon_kw.update(momentum=args.muon_momentum, ortho=args.muon_ortho)
+        logger.info("Muon on the %s block, seen as %dx%d (relabel=%s); SGD lr %g on the other %d scores",
+                    args.muon_block, *muon_kw["block_shape"], args.muon_relabel, muon_kw["rest_lr"],
+                    total - muon_kw["block_shape"][0] * muon_kw["block_shape"][1])
 
     snaps = {"step": [], "scores": [], "grad": [], "sqrt_vhat": []}
     on_opt_step = None
@@ -444,7 +455,7 @@ def main():
     from MIB_circuit_track.evaluation import evaluate_area_under_curve
 
     tl_name = MODEL_TL_NAMES[args.model]
-    if args.model in ("gemma2", "llama3", "qwen2.5"):
+    if args.model in BF16_MODELS:
         tl_model = HookedTransformer.from_pretrained(
             tl_name, attn_implementation="eager", torch_dtype=torch.bfloat16)
     else:
