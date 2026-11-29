@@ -48,17 +48,18 @@ shows training is deterministic within a build.
 
 ## Results
 
-The overlap is the Jaccard index between seeds' circuits, with the input node dropped. Circuit
-sizes are fractions of the scored nodes, using MIB's `int(p * n)` rule.
+The overlap is the Jaccard index between seeds' circuits, with the input node kept, as in the
+paper's `scripts/mib/seed_stats.py` (dropping it moves every number below by at most 0.01).
+Circuit sizes are fractions of the scored nodes, using MIB's `int(p * n)` rule.
 
 | | GPT-2 | Qwen-2.5-0.5B |
 |---|---|---|
 | Same seed run twice | identical (max score difference 0) | identical |
 | CPR, mean ± sd over 18 seeds | 1.836 ± 0.008 | 1.556 ± 0.013 |
 | Compactness | 0.409 ± 0.004 | 0.453 ± 0.011 |
-| Jaccard @ 5% | 0.86 (6 nodes) | 0.81 (17 nodes) |
-| Jaccard @ 10% | 0.84 (14 nodes) | 0.81 (35 nodes) |
-| Jaccard @ 20% | 0.94 (30 nodes) | 0.88 (71 nodes) |
+| Jaccard @ 5% | 0.85 (7 nodes) | 0.82 (18 nodes) |
+| Jaccard @ 10% | 0.85 (15 nodes) | 0.81 (36 nodes) |
+| Jaccard @ 20% | 0.94 (31 nodes) | 0.88 (72 nodes) |
 | Random circuits of the same size | 0.01–0.11 | 0.01–0.11 |
 | Spearman ρ of the full ranking | 0.96 | 0.91 |
 | Faithfulness @ 5% / 10% / 20% | 0.12 / 1.04 / 2.31 | 0.50 / 1.11 / 1.86 |
@@ -66,12 +67,14 @@ sizes are fractions of the scored nodes, using MIB's `int(p * n)` rule.
 What the numbers show:
 - **The seed moves only the edge of the circuit.** The top components are the same in every
   seed. What changes is which near-tied components fall just inside or just outside the cut.
-  - GPT-2: a8.h10 ranks first in all 18 seeds. Of the 10 components in every seed's 10%
-    circuit, 7 are heads from the published IOI circuit and the other 3 are MLPs.
+  - GPT-2: a8.h10 ranks first in all 18 seeds. Of the 11 components in every seed's 10%
+    circuit, 7 are heads from the published IOI circuit, 3 are MLPs, and one is the input node.
+    The input node itself ranks 4th–9th, so it is in every circuit of 10% and up but only in
+    16 of 18 at 5%.
   - Qwen: a20.h9, a21.h0, m16 and m0 are in every seed's 2% circuit; a22.h0 in 17 of 18.
-  - At 20%, 27 of GPT-2's 30 nodes and 55 of Qwen's 71 nodes are chosen in every seed.
+  - At 20%, 28 of GPT-2's 31 nodes and 56 of Qwen's 72 nodes are chosen in every seed.
 - **Five seeds per arm are enough.** Take the mean overlap from only 5 of the 18 seeds. At 10%
-  and 20%, its sd is 0.016–0.036, well inside the planned equivalence margin of 0.1.
+  and 20%, its sd is 0.016–0.034, well inside the planned equivalence margin of 0.1.
 - **Small sizes cannot decide H1.** At 1–2%, a circuit is 1–6 nodes, and faithfulness is 0
   there, except for Qwen at 2% (0.29). At 5%, Qwen's faithfulness (0.502) sits right on the
   0.5 gate.
@@ -88,7 +91,9 @@ What the numbers show:
   - `commit`, `host` and `recorded_at`: the run's code, its node, and when it finished.
 
   Read it with `pd.read_csv(...)` and `set(row["k07"].split(";"))`.
-- **`seedvar_adam8_lr0.05_ioi_<model>_overlap.csv`**: one row per circuit size. Columns:
+- **`seedvar_adam8_lr0.05_ioi_<model>_overlap.csv`**: one row per circuit size (input node
+  kept in every set; `seed_variance.py` on the branch drops it, these files were made with a
+  copy that keeps it). Columns:
   - the Jaccard across seeds: mean, sd and minimum over seed pairs, and its 90% bootstrap CI
     over seeds;
   - `random`: what random circuits of that size would give;
