@@ -16,7 +16,7 @@ experiments; this file covers how we work together.
 Add yourself in your first PR. "Owns" means you review PRs that touch that area, not that
 nobody else may edit it.
 
-## Where the project stands (2026-11-29)
+## Where the project stands (2026-12-02)
 
 For both of us and our coding agents. Update this section when the plan or the state changes.
 
@@ -28,17 +28,20 @@ git history before `ee1c39e`. `scripts/optim/README.md` is the manual for the cu
 **Seeds: Yuqi runs 42–51, Yulu runs 10000–10009**, for every setting, so each setting has 20.
 `configs.SEED_BLOCKS` holds the split, and `make_manifest.py` lists only your own block.
 
-| Phase (`make_manifest.py <phase>`) | What (20 seeds x IOI / GPT-2 and IOI / Qwen2.5-0.5B) | New runs | L40S time | State |
-|---|---|---|---|---|
-| `pilot` | 18 Adam seeds | – | – | done (`reports/optim/pilot/`) |
-| – | Adam seeds 10008, 10009, with `seeds_ioi.qsub` | 4 | 1.2 h | Yulu, running (jobs 9017799, 9017800). Link and record them like 10000–10007 |
-| `smoke` | first GPU run of SGD, Muon 1 x N and Qwen2.5-7B; reruns of existing Adam runs | 8 | about 1 h each, 7B unknown | not submitted |
-| **`lr --only sgd`** | **SGD lr 1, 3, 10: the next task** | 120 | 17.8 h each | not submitted |
-| `optim` | the rest: Adam ε=1e-2 | 40 | 11.8 h | not submitted |
-| `lr` | the rest: Adam {0.01, 0.2}, Muon {0.3, 1, 3} | 200 | 59.2 h | not submitted |
-| `big` | Qwen2.5-7B with the recipe, 500 and 5000 steps, seeds 42–46 | 10 | unknown until `smoke` | not submitted |
+| Phase (`make_manifest.py <phase>`) | What (20 seeds x IOI / GPT-2 and IOI / Qwen2.5-0.5B) | Runs | State |
+|---|---|---|---|
+| `pilot` | 18 Adam seeds | – | done (`reports/optim/pilot/`) |
+| `smoke` | first GPU runs of SGD, Muon 1 x N and Qwen2.5-7B; reruns of existing Adam runs | 8 | done; every rerun exact |
+| `optim`, `lr` | SGD {1, 3, 10}, Adam ε=1e-8 {0.01, 0.05, 0.2}, Adam ε=1e-2 {0.05}, Muon {0.3, 1, 3} | 400 | **done; results in `reports/optim/lr/`** |
+| `big` | Qwen2.5-7B with the recipe, 500 and 5000 steps, seeds 42–46 | 10 | not submitted; about 8 GPU-h |
 
 `make_manifest.py <phase> --status` shows what is done in the shared results, for both of us.
+
+**Open decisions for the final report** (`reports/optim/lr/README.md` has the numbers):
+- On GPT-2, 15 of the 200 large-step runs (SGD lr ≥ 3, Muon lr ≥ 1) failed: they push the input node
+  to the bottom, so faithfulness is 0 at every compared size. Use the comparisons with them kept,
+  or left out (`overlap.py compare --drop-failed`)? Report the failure rate as a result?
+- Adam lr 0.01 is under-trained (lower CPR); its circuit differences should be read that way.
 
 ### What changed in the code (`ee1c39e`)
 
@@ -60,6 +63,11 @@ the 1 x N Muon block and Qwen2.5-7B.** `smoke` is for that. 7B's weights (about 
 the team cache yet; download them on a login node first.
 
 ### Rules for the shared results
+
+- **Jobs run offline and ask for 4 cores** (`array.qsub`, `configs.PACKING`). Download new models or
+  datasets on a login node first. A 1-core job waits behind every multi-core job on SCC.
+- **Jobs go to project `cs599b1`.** If you send yours to another project you belong to (`-P`), its
+  account is charged.
 
 - **Own paths go in your own `local.env`**, never in a shared file. `configs.py` names nobody's
   directories and reads `MATTR_OPTIM_OWNER`, `MATTR_OPTIM_MANIFESTS` and `MATTR_OPTIM_LOGS` from your
