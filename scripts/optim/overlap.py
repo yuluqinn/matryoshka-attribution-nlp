@@ -24,6 +24,12 @@ compare. A setting is an (arm, lr). For each cell, size and pair of settings (G,
 Each row also has both settings' CPR and faithfulness. A setting that trained badly selects
 different components for a dull reason, so compare only settings that perform alike.
 
+Failed runs. Some runs push the input node to the bottom of the ranking. A circuit without the
+input node has faithfulness exactly 0 (README.md), so such a run is useless at every compared
+size. `failed` = the input node is not in the run's largest compared circuit (top max(--pcts)).
+Each row counts them (failed_a, failed_b); --drop-failed leaves them out and writes to files
+ending in _nofail.
+
 Pair kinds: `optimizer` (two arms, each at its base lr), `lr` (one arm, two lrs) and `mixed` (two
 arms, other lrs). The last summary asks whether an optimizer effect persists across lrs.
 
@@ -254,6 +260,12 @@ def f3(x):
 # --- modes -----------------------------------------------------------------------------------
 
 
+def failed(scores, pcts=C.COMPARE_PCTS):
+    """True if the input node is not in the run's largest compared circuit: its faithfulness is then
+    exactly 0 at every compared size."""
+    return "input" not in top_set(scores, max(pcts))
+
+
 def pair_kind(ga, gb):
     """optimizer | lr | mixed, for two (arm, lr) settings."""
     if ga[0] == gb[0]:
@@ -266,9 +278,10 @@ def _mean(xs):
     return float(np.mean(xs)) if xs else float("nan")
 
 
-def compare_cell(runs, a, task, model):
-    """Rows for every pair of settings in one cell. runs: {(arm, lr): [(seed, scores, perf)]}."""
-    rows = []
+def compare_cell(runs, a, task, model, nfail=None):
+    """Rows for every pair of settings in one cell. runs: {(arm, lr): [(seed, scores, perf)]};
+    nfail: {(arm, lr): failed runs}, for the record only."""
+    rows, nfail = [], nfail or {}
     for ga, gb in itertools.combinations(runs, 2):
         ra, rb = runs[ga], runs[gb]
         n_scored = len(ra[0][1])
@@ -288,6 +301,7 @@ def compare_cell(runs, a, task, model):
             rows.append({"task": task, "model": model, "kind": pair_kind(ga, gb),
                          "a": C.setting_name(*ga), "b": C.setting_name(*gb), "pct": pct, "k": k,
                          "primary": pct in C.PRIMARY_PCTS, "runs_a": len(ra), "runs_b": len(rb),
+                         "failed_a": nfail.get(ga, 0), "failed_b": nfail.get(gb, 0),
                          "within_a": wa, "within_b": wb, "cross": cross,
                          "cross_paired": mean_cross(sa, sb, same_seed=True),
                          "random": expected_random_jaccard(n_scored - a.exclude_input, n),
@@ -299,20 +313,24 @@ def compare_cell(runs, a, task, model):
 def run_compare(a):
     rows = []
     for task, model in C.CELLS:
-        runs = {}
+        runs, nfail = {}, {}
         for arm, lr in C.settings(a.arms):
-            r = [(s, restrict(sc, a.only), pf)
-                 for s, sc, pf in node_runs(lambda s: C.node_dir(arm, lr, s), task, model, a.seeds)]
+            found = node_runs(lambda s: C.node_dir(arm, lr, s), task, model, a.seeds)
+            bad = [s for s, sc, _ in found if failed(sc, a.pcts)]
+            nfail[(arm, lr)] = len(bad)
+            r = [(s, restrict(sc, a.only), pf) for s, sc, pf in found if not (a.drop_failed and s in bad)]
             if len(r) >= 2:
                 runs[(arm, lr)] = r
-            if len(r) < len(a.seeds):
-                print(f"{task}/{model} {C.setting_name(arm, lr)}: {len(r)} of {len(a.seeds)} seeds")
-        rows += compare_cell(runs, a, task, model)
+            if len(found) < len(a.seeds) or bad:
+                print(f"{task}/{model} {C.setting_name(arm, lr)}: {len(found)} of {len(a.seeds)} seeds"
+                      + (f"; failed: {bad}" + (" (left out)" if a.drop_failed else "") if bad else ""))
+        rows += compare_cell(runs, a, task, model, nfail)
     if not rows:
         print("no pair of settings has two finished runs each")
         return
     print(f"\n{int(a.ci * 100)}% CI of the gap (within - cross Jaccard); changed = CI above 0; "
-          f"input node {'dropped' if a.exclude_input else 'included'}")
+          f"input node {'dropped' if a.exclude_input else 'included'}; failed runs "
+          f"{'left out' if a.drop_failed else 'kept'}")
     for kind, title in (("optimizer", "Optimizers at their base lr"), ("lr", "Learning rates within one optimizer")):
         print(f"\n=== {title} ===")
         print(f"{'cell':14s}{'a':14s}{'b':14s}{'size':>5s}{'k':>4s}{'W_a':>7s}{'W_b':>7s}{'cross':>7s}{'rand':>7s}"
@@ -333,7 +351,7 @@ def run_compare(a):
         gaps = sorted(r["gap"] for r in rs)
         print(f"{t + '/' + m:14s}{x + ' - ' + y:16s}{pct:5.0%}  changed in {sum(r['result'] == 'changed' for r in rs)} of "
               f"{len(rs)} lr combinations; gap {f3(gaps[0])} to {f3(gaps[-1])}")
-    write_csv(rows, f"compare{suffix(a.exclude_input, a.only)}.csv")
+    write_csv(rows, f"compare{suffix(a.exclude_input, a.only)}{'_nofail' if a.drop_failed else ''}.csv")
 
 
 def run_rerun(a):
@@ -363,6 +381,8 @@ def main():
                     help="drop the input node from the compared circuits, after selection")
     ap.add_argument("--only", default="all", choices=["all", "heads", "mlps"],
                     help="rank only heads (or MLPs); circuit sizes are then fractions of that set")
+    ap.add_argument("--drop-failed", action="store_true",
+                    help="leave out failed runs (input node outside the largest compared circuit)")
     ap.add_argument("--n-boot", type=int, default=10000)
     ap.add_argument("--ci", type=float, default=0.90)
     ap.add_argument("--boot-seed", type=int, default=0)

@@ -357,7 +357,9 @@ def test_commands_carry_the_setting():
     assert {int(c.split("--seed ")[1].split()[0]) for c in sgd} == set(range(42, 52))
     big = [l[3] for l in MM.jobs_for("big")["qwen2.5-7b"]]
     assert sum("--steps 5000" in c and "adam8_lr0.05_steps5000/s" in c for c in big) == 5
-    assert all("--eval-examples 1000" in c for c in big)
+    assert all("--eval-examples 1000 --batch-size 4" in c for c in big)
+    (tiny,) = MM.jobs_for("smoke")["qwen2.5-7b"]
+    assert "--steps 20" in tiny[3] and "--eval-examples 50 --batch-size 4" in tiny[3]
     assert all("--eval-examples" not in l[3] for l in MM.jobs_for("lr")["gpt2"])
 
 
@@ -424,6 +426,47 @@ def test_unfinished_run_behind_a_symlink_is_refused(tmp_path, monkeypatch):
     (theirs / "ioi_gpt2_validation.pkl").touch()             # finished: nothing would be written
     assert MM.foreign(line) is None
     assert MM.foreign(MM.job("ioi", "gpt2", "adam8", 0.05, 42)[1]) is None
+
+
+def test_every_job_asks_for_cores_and_7b_fits_an_l40s_node(tmp_path):
+    for model, pk in C.PACKING.items():
+        assert "-pe omp" in pk["qsub"], model                # 1-core jobs starve in SCC's queue
+    big = C.PACKING["qwen2.5-7b"]["qsub"].split()
+    cores, mem = int(big[big.index("omp") + 1]), big[big.index("-l") + 1]
+    assert mem == "mem_per_core=8G" and cores * 8 >= 95     # 95 GB measured; nodes give <= 8G a core
+    r = _make_manifest(tmp_path, "yuqitu", "big")
+    assert r.returncode == 0, r.stderr
+    assert "-pe omp 12 -l mem_per_core=8G" in r.stdout and "h_rt=02:00:00" in r.stdout
+
+
+def test_failed_runs_are_the_ones_without_the_input_node():
+    names = ["input"] + [f"a{i}.h0" for i in range(99)]
+    ok = {n: -float(i) for i, n in enumerate(names)}             # input ranks first
+    bad = dict(ok, input=-1e3)                                   # input ranks last
+    edge = dict(ok, input=ok["a19.h0"] - 0.5)                    # just outside the top 20
+    assert not OV.failed(ok) and OV.failed(bad) and OV.failed(edge)
+    assert not OV.failed(edge, pcts=[0.5])
+
+
+def test_compare_drops_failed_runs_only_when_asked():
+    from types import SimpleNamespace
+    rng = random.Random(5)
+    names = ["input"] + [f"a{i}.h{j}" for i in range(10) for j in range(10)]
+
+    def run(fail=False):
+        sc = {n: -float(i) + rng.gauss(0, 0.5) for i, n in enumerate(names)}
+        if fail:
+            sc["input"] = -1e3
+        return sc
+
+    pf = {"cpr": 1.5, "faith": {0.1: 1.0}}
+    runs = {("sgd", 3.0): [(s, run(fail=s < 2), pf) for s in range(6)], ("adam8", 0.05): [(s, run(), pf) for s in range(6, 12)]}
+    a = SimpleNamespace(pcts=[0.1], exclude_input=False, n_boot=500, ci=0.9, boot_seed=0)
+    kept = OV.compare_cell(runs, a, "ioi", "gpt2", {("sgd", 3.0): 2})[0]
+    clean = {k: [r for r in v if not OV.failed(r[1])] for k, v in runs.items()}
+    dropped = OV.compare_cell(clean, a, "ioi", "gpt2", {("sgd", 3.0): 2})[0]
+    assert kept["failed_a"] == dropped["failed_a"] == 2 and kept["runs_a"] == 6 and dropped["runs_a"] == 4
+    assert dropped["within_a"] > kept["within_a"]
 
 
 def test_big_model_seeds_avoid_the_linked_directories():

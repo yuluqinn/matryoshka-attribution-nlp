@@ -54,6 +54,11 @@ LOGROOT=${LOGROOT:-${MATTR_OPTIM_LOGS:-$ROOT/logs/optim/$USER}}   # after local.
 command -v uv > /dev/null || { echo "uv is not on PATH after sourcing env.sh"; exit 1; }
 [ -f "$MATTR_LOCAL_ENV" ] || echo "[warn]  no $MATTR_LOCAL_ENV: WANDB_PROJECT is unset (cp local.env.example local.env)"
 export TOKENIZERS_PARALLELISM=false
+# Read models and datasets from the team cache only. When several tasks start at once, each one
+# otherwise asks the Hub about the dataset and they collide on the cache's lock files (8 runs died
+# that way on 2026-11-30 with FileExistsError / Stale file handle). Download new ones on a login
+# node first; -v HF_HUB_OFFLINE=0 turns this off.
+export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-1} HF_DATASETS_OFFLINE=${HF_DATASETS_OFFLINE:-${HF_HUB_OFFLINE:-1}}
 export MATTR_COMMIT=$(git -C "$ROOT" rev-parse --short HEAD)   # stamped into circuits.csv rows
 export OMP_NUM_THREADS=${NSLOTS:-1} MKL_NUM_THREADS=${NSLOTS:-1}
 

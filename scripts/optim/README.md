@@ -32,6 +32,10 @@ Notes on the decision rule:
 - **"Not detected" is not "the same".** The rule has no equivalence margin.
 - **Look at performance first.** Each row has both settings' CPR and faithfulness. A learning rate
   that trains badly also changes the circuit.
+- **Failed runs.** Some runs push the input node to the bottom of the ranking, which makes
+  faithfulness 0 at every compared size (`overlap.failed`: the input node is outside the 20%
+  circuit). On GPT-2 this happened with SGD lr ≥ 3 and Muon lr ≥ 1. Each comparison row counts
+  them; `overlap.py compare --drop-failed` leaves them out and writes `compare_nofail.csv`.
 
 Muon here sees the whole score vector as one 1 × N row (`--muon-block all`). A row has one singular
 value, so Muon becomes momentum with a normalized step: 0.6964 · lr long with the Newton–Schulz
@@ -106,13 +110,18 @@ them. The list is then called `lr-sgd.<model>.tsv`.
 Don't rewrite a list while its array is queued: tasks find their lines by number when they start. In
 one clone, with unchanged configs, regenerating gives the same file.
 
-| Phase | New runs | Yuqi / Yulu | GPU time of the new runs |
-|---|---|---|---|
-| `smoke` | 8 | 4 / 4 | about 1 h each, 7B unknown |
-| `lr --only sgd` | 120 | 60 / 60 | 35.5 h (17.8 h each) |
-| `optim` without SGD | 40 | 20 / 20 | 11.8 h |
-| `lr` without SGD and `optim` | 200 | 100 / 100 | 59.2 h |
-| `big` | 10 | 10 / 0 | unknown until `smoke` |
+Jobs go to project `cs599b1` (`array.qsub`). Another project you belong to can open other queues:
+`qsub -P <project> ...` at submission, or `qalter -P <project> <job>` while it waits. Every job asks
+for 4 cores (`PACKING`), because on SCC a 1-core job waits behind every multi-core one. Tasks read
+models and datasets offline from the team cache, so download new ones on a login node first.
+
+| Phase | New runs | Yuqi / Yulu | GPU time of the new runs | State (2026-12-02) |
+|---|---|---|---|---|
+| `smoke` | 8 | 4 / 4 | about 1 h each | done |
+| `lr --only sgd` | 120 | 60 / 60 | 35.5 h (17.8 h each) | done |
+| `optim` without SGD | 40 | 20 / 20 | 11.8 h | done |
+| `lr` without SGD and `optim` | 200 | 100 / 100 | 59.2 h | done; results in `reports/optim/lr/` |
+| `big` | 10 | 10 / 0 | about 8 h (from the 7B smoke run) | not submitted |
 
 Times are for an L40S: 12.5 min per GPT-2 run and 23 min per Qwen2.5-0.5B run, nearly all of it MIB
 evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
@@ -122,8 +131,9 @@ evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
    - [ ] `overlap.py rerun` is exact for `rerun_adam8` s10000 (Yulu's Adam runs came from another
          launcher) and for `rerun_adam8_cu126` s42 (GPT-2's Adam runs 42–51 ran on cu130 torch, new
          runs use cu126). If one isn't exact, that block of Adam runs has to be rerun here;
-   - [ ] Qwen2.5-7B loads and evaluates. Set its `h_rt` in `PACKING` from this run. Download the
-         weights on a login node first (15 GB).
+   - [x] Qwen2.5-7B loads and evaluates (job 9018571, evaluation batch 4; the default batch ran out
+         of GPU memory). `PACKING` holds what it needs: 12 cores x 8 GB, 2 h. The weights are in the
+         team cache.
 2. **`lr --only sgd`**, then `summarize.py` and `overlap.py compare --arms sgd adam8`. This is the
    first answer: SGD at its base lr 3 against Adam, and whether lr 1 and 10 change it.
 3. **`optim`** and **`lr`**, for the other settings, then `overlap.py compare` again. Its last table

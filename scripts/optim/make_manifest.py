@@ -90,7 +90,8 @@ def jobs_for(phase, owner=None, only=None):
                 if model in models:
                     add(task, model, arm0, lr0, seed, out=C.rerun_dir(seed, tag))
         task, model = C.BIG_CELL
-        add(task, model, arm0, lr0, C.BIG_SEEDS[0], steps=20, extra=["--eval-examples", "50"],
+        add(task, model, arm0, lr0, C.BIG_SEEDS[0], steps=20,
+            extra=["--eval-examples", "50", "--batch-size", C.BIG_EVAL_BATCH],
             out=C.RESULTS / "smoke" / f"tiny_{model}" / f"s{C.BIG_SEEDS[0]}")
     elif phase in ("optim", "lr"):
         todo = [(arm, C.base_lr(arm)) for arm in C.OPTIM_ARMS] if phase == "optim" else C.settings()
@@ -104,7 +105,7 @@ def jobs_for(phase, owner=None, only=None):
         for steps in C.BIG_STEPS:
             for seed in C.BIG_SEEDS:
                 add(task, model, arm0, lr0, seed, steps=steps,
-                    extra=["--eval-examples", C.BIG_EVAL_EXAMPLES])
+                    extra=["--eval-examples", C.BIG_EVAL_EXAMPLES, "--batch-size", C.BIG_EVAL_BATCH])
     by_model = defaultdict(list)
     for model, line in J:
         if line not in by_model[model]:

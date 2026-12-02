@@ -72,6 +72,8 @@ PILOT_SEEDS = list(range(42, 52)) + list(range(10000, 10008))
 BIG_SEEDS = list(range(42, 47))
 BIG_STEPS = (500, 5000)
 BIG_EVAL_EXAMPLES = 1000              # MIB evaluation is most of a run; J needs only the scores
+# Evaluation batch for 7B: the default 20 runs out of GPU memory in MIB's evaluation (2026-11-29).
+BIG_EVAL_BATCH = 4
 
 # MIB's evaluation grid (fraction of scored nodes) and the sizes at which circuits are compared.
 # A circuit is MIB's: the top int(pct * n_scored) nodes, INPUT NODE INCLUDED.
@@ -131,12 +133,17 @@ GPU_TYPE = "L40S"
 #
 # h_rt covers the whole task (all of its lines) and must stay <= 12 h (the *-pub queue limit).
 # Measured on L40S: GPT-2 about 12.5 min per run (job 8511803); Qwen-2.5-0.5B about 22-24 min per
-# run, 77% GPU use, 7.3 GB peak (job 8527236). Qwen2.5-7B has NOT been timed: set its h_rt from
-# the smoke run. `qsub` holds extra qsub flags; 7B is loaded twice through host memory (15 GB of
-# bf16 weights), so it asks for 4 cores and 48 GB.
-PACKING = {"gpt2":       {"pack": 4, "h_rt": "02:00:00"},
-           "qwen2.5":    {"pack": 2, "h_rt": "02:00:00"},
-           "qwen2.5-7b": {"pack": 1, "h_rt": "12:00:00", "qsub": "-pe omp 4 -l mem_per_core=12G"}}
+# run, 77% GPU use, 7.3 GB peak (job 8527236). Qwen2.5-7B (smoke job 9018571, 20 steps, 50 prompts):
+# 34 GB of GPU memory at evaluation batch 4, about 95 GB of host memory, training about 12
+# steps/s, and 127 s of evaluation per 50 prompts, so about 45 min for a 500-step run on 1000
+# prompts and 50 min for 5000 steps (an estimate).
+#
+# `qsub` holds extra qsub flags. Cores raise a job's priority on SCC: in the 2026-11-29 queue a
+# 1-core job sat behind every multi-core job for a day, so every job asks for 4. 7B needs 12 cores
+# for 96 GB, because an L40S node has about 7.8 GB per core and mem_per_core cannot go above 8G.
+PACKING = {"gpt2":       {"pack": 4, "h_rt": "02:00:00", "qsub": "-pe omp 4"},
+           "qwen2.5":    {"pack": 2, "h_rt": "02:00:00", "qsub": "-pe omp 4"},
+           "qwen2.5-7b": {"pack": 1, "h_rt": "02:00:00", "qsub": "-pe omp 12 -l mem_per_core=8G"}}
 
 
 def fmt(x):
