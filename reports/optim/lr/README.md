@@ -189,3 +189,30 @@ Gap = within − cross Jaccard, 90% CI, then the gap in components. **changed** 
   within-setting overlaps, the cross overlap (and the same-seed one, `cross_paired`), the random
   baseline, the gap with its CI, the decision, `extra_swapped` (the gap in components) and both
   settings' CPR and faithfulness at that size. `_nofail` leaves failed runs out.
+
+## Added 2026-12-04 (Yulu): seed variance at the collapse-free base lrs, Adam regime, summary page
+
+Same 400 runs; analysis at `01ead50`. These complete the lr phase's analysis for both seed blocks.
+
+- **`seedvar_<setting>_ioi_<model>_{overlap,overlap_k,freq,traj}.csv`** for `sgd_lr1`, `muon_lr0.3`,
+  `adam8_lr0.05`, `adam2_lr0.05` on `gpt2` and `qwen2.5`, 20 seeds each
+  (`seed_variance.py --arm <arm> --lr <lr> --model <model> --seeds 42..51 10000..10009 --no-wandb`):
+  `overlap` = pairwise Jaccard between seeds at each size with its 90% CI, the random baseline, the
+  5-seed subset sd and Spearman rho; `overlap_k` = the same at fixed node counts; `freq` = for each
+  component, how many seeds' circuits contain it at each size, its mean rank and (GPT-2) its role in
+  the published IOI circuit; `traj` = Jaccard across seeds and to the final circuit at every snapshot.
+  Headline: on GPT-2, 12 of the 15 nodes of the 10% circuit are in all 20 seeds under SGD lr 1 and
+  Muon lr 0.3 (9–10 under Adam), 8 of them published IOI heads; the optimizers differ in the order
+  of the top three (Adam puts a8.h10 first in 20/20 seeds, SGD and Muon put m0 and the input node
+  first), not in the set.
+- **`regime_pct0.1.csv`** (`regime.py`, rerun with the 8 late SGD runs): per run and snapshot, the
+  Jaccard of the 10% circuit with the final one, and for Adam r = sqrt(v)/eps. Adam eps 1e-8 is
+  sign-like (median r about 2e6), eps 1e-2 mixed (r about 2); both select the same circuits.
+- **`results.html`**: a one-page summary of everything above (performance, optimizer and lr gaps with
+  CIs, collapse, consensus circuit, regime), with the figures drawn from these CSVs. Open it in a
+  browser. It uses the collapse-free base lrs (SGD 1, Adam 0.05, Muon 0.3) for the optimizer
+  comparison and adds the midterm plan's ±0.1 equivalence margin: at those lrs all 50 pairs of
+  well-trained settings (GPT-2 20, Qwen 30) have both CI ends inside ±0.1 at 10% and 20%.
+
+Collapsed runs, by seed (GPT-2; `perf.csv` column `failed`): sgd_lr3 10002; sgd_lr10 43, 10002, 10006;
+muon_lr1 47, 10001, 10002, 10004; muon_lr3 43, 47, 48, 10002, 10004, 10006, 10009.
