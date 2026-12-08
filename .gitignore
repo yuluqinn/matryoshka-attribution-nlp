@@ -29,3 +29,6 @@ CLAUDE.md
 agent.md
 # per-person settings (wandb project/entity, HF_TOKEN); template in local.env.example
 local.env
+# final report and poster drafts: kept locally, not in the repo
+reports/optim/final/
+reports/optim/poster/
