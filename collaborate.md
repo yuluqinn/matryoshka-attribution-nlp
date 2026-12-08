@@ -33,7 +33,7 @@ git history before `ee1c39e`. `scripts/optim/README.md` is the manual for the cu
 | `pilot` | 18 Adam seeds | – | done (`reports/optim/pilot/`) |
 | `smoke` | first GPU runs of SGD, Muon 1 x N and Qwen2.5-7B; reruns of existing Adam runs | 8 | done; every rerun exact |
 | `optim`, `lr` | SGD {1, 3, 10}, Adam ε=1e-8 {0.01, 0.05, 0.2}, Adam ε=1e-2 {0.05}, Muon {0.3, 1, 3} | 400 | **done; results in `reports/optim/lr/`** |
-| `big` | Qwen2.5-7B with the recipe, 500 and 5000 steps, seeds 42–46 | 10 | not submitted; about 8 GPU-h |
+| `big` | Qwen2.5-7B with the recipe, 500 and 5000 steps, the same 20 seeds (each of us our own 10) | 40 | Yulu's s10000 done at 500 and 5000 steps (job 9152930); about 16 GPU-h each |
 
 `make_manifest.py <phase> --status` shows what is done in the shared results, for both of us.
 
@@ -76,8 +76,9 @@ the team cache yet; download them on a login node first.
   clone that wrote them, so don't submit the other person's. Results stay shared.
 - **Yulu's Adam runs (10000–10009) come from `scripts/mib/launch/seeds_ioi.qsub`.**
   `node/adam8_lr0.05/s10000`–`s10007` are symlinks into `results/opt/`. Writing a new run there puts
-  files in Yulu's run directories, so `configs.EXTERNAL` keeps them out of the job lists,
-  `make_manifest.py` refuses any other run behind a symlink, and Qwen2.5-7B uses seeds 42–46.
+  files in Yulu's run directories, so `configs.EXTERNAL` keeps them out of the job lists, and
+  `make_manifest.py` refuses any other run behind a symlink unless the directory is your own.
+  Yulu's 500-step Qwen2.5-7B runs (10000–10009) go there, beside her GPT-2 and Qwen2.5-0.5B files.
 - **Adam runs we compare with must match new runs.** `smoke` reruns two: s10000 (the other launcher)
   and GPT-2 s42 on cu126 (GPT-2's 42–51 ran on cu130). If a rerun isn't exact, rerun that block.
 - **Update before recording runs.** `circuits.csv` gains the columns `muon_block` and

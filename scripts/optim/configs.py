@@ -68,8 +68,10 @@ SEEDS = [s for block in SEED_BLOCKS.values() for s in block]
 EXTERNAL = {("adam8", 0.05): SEED_BLOCKS["yuluqin"]}
 # The pilot of the midway report: the 18 Adam seeds per cell that existed then.
 PILOT_SEEDS = list(range(42, 52)) + list(range(10000, 10008))
-# The 7B model uses seeds whose directories are not symlinks into another person's.
-BIG_SEEDS = list(range(42, 47))
+# The 7B model runs every seed too, each of us our own block. Yulu's 500-step runs go through her
+# own EXTERNAL symlinks into results/opt/ (files are named by model, so nothing is replaced);
+# make_manifest.foreign() lets a link's owner through and refuses everyone else.
+BIG_SEEDS = SEEDS
 BIG_STEPS = (500, 5000)
 BIG_EVAL_EXAMPLES = 1000              # MIB evaluation is most of a run; J needs only the scores
 # Evaluation batch for 7B: the default 20 runs out of GPU memory in MIB's evaluation (2026-11-29).
@@ -135,8 +137,8 @@ GPU_TYPE = "L40S"
 # Measured on L40S: GPT-2 about 12.5 min per run (job 8511803); Qwen-2.5-0.5B about 22-24 min per
 # run, 77% GPU use, 7.3 GB peak (job 8527236). Qwen2.5-7B (smoke job 9018571, 20 steps, 50 prompts):
 # 34 GB of GPU memory at evaluation batch 4, about 95 GB of host memory, training about 12
-# steps/s, and 127 s of evaluation per 50 prompts, so about 45 min for a 500-step run on 1000
-# prompts and 50 min for 5000 steps (an estimate).
+# steps/s, and 127 s of evaluation per 50 prompts. Full runs on 1000 prompts (job 9152930, s10000):
+# 45 min for 500 steps and 50 min for 5000, 37.8 GB of GPU memory at the peak.
 #
 # `qsub` holds extra qsub flags. Cores raise a job's priority on SCC: in the 2026-11-29 queue a
 # 1-core job sat behind every multi-core job for a day, so every job asks for 4. 7B needs 12 cores

@@ -313,10 +313,10 @@ def _n(phase, owner=None, only=None):
 
 def test_phase_sizes():
     assert _n("pilot") == {"gpt2": 19, "qwen2.5": 19}
-    assert _n("smoke") == {"gpt2": 7, "qwen2.5": 2, "qwen2.5-7b": 1}
+    assert _n("smoke") == {"gpt2": 7, "qwen2.5": 2, "qwen2.5-7b": 2}
     assert _n("optim") == {"gpt2": 50, "qwen2.5": 50}        # SGD 20, Adam 1e-2 20, Adam 1e-8 10 of 20
     assert _n("lr") == {"gpt2": 190, "qwen2.5": 190}         # 10 settings x 20 seeds, less Yulu's Adam runs
-    assert _n("big") == {"qwen2.5-7b": 10}
+    assert _n("big") == {"qwen2.5-7b": 40}                  # 20 seeds x 500 and 5000 steps
 
 
 def test_each_person_gets_their_own_block():
@@ -356,9 +356,9 @@ def test_commands_carry_the_setting():
     assert {c.split("--lr ")[1].split()[0] for c in sgd} == {"1", "3", "10"}
     assert {int(c.split("--seed ")[1].split()[0]) for c in sgd} == set(range(42, 52))
     big = [l[3] for l in MM.jobs_for("big")["qwen2.5-7b"]]
-    assert sum("--steps 5000" in c and "adam8_lr0.05_steps5000/s" in c for c in big) == 5
+    assert sum("--steps 5000" in c and "adam8_lr0.05_steps5000/s" in c for c in big) == 20
     assert all("--eval-examples 1000 --batch-size 4" in c for c in big)
-    (tiny,) = MM.jobs_for("smoke")["qwen2.5-7b"]
+    (tiny,) = MM.jobs_for("smoke", "yuluqin")["qwen2.5-7b"]
     assert "--steps 20" in tiny[3] and "--eval-examples 50 --batch-size 4" in tiny[3]
     assert all("--eval-examples" not in l[3] for l in MM.jobs_for("lr")["gpt2"])
 
@@ -422,7 +422,9 @@ def test_unfinished_run_behind_a_symlink_is_refused(tmp_path, monkeypatch):
     link.parent.mkdir(parents=True)
     link.symlink_to(theirs)
     _, line = MM.job("ioi", "gpt2", "adam8", 0.05, 10000)
-    assert MM.foreign(line) == link
+    assert MM.foreign(line) is None                          # a link to your own directory
+    monkeypatch.setattr(MM.os, "getuid", lambda: theirs.stat().st_uid + 1)
+    assert MM.foreign(line) == link                          # a link to a teammate's
     (theirs / "ioi_gpt2_validation.pkl").touch()             # finished: nothing would be written
     assert MM.foreign(line) is None
     assert MM.foreign(MM.job("ioi", "gpt2", "adam8", 0.05, 42)[1]) is None
@@ -469,8 +471,12 @@ def test_compare_drops_failed_runs_only_when_asked():
     assert dropped["within_a"] > kept["within_a"]
 
 
-def test_big_model_seeds_avoid_the_linked_directories():
-    assert not set(C.BIG_SEEDS) & {x for v in C.EXTERNAL.values() for x in v}
+def test_big_model_runs_everyones_seeds_and_each_person_lists_their_own(tmp_path):
+    assert set(C.BIG_SEEDS) == set(C.SEEDS)
+    for owner, block in C.SEED_BLOCKS.items():
+        lines = MM.jobs_for("big", owner)[C.BIG_CELL[1]]
+        assert len(lines) == len(block) * len(C.BIG_STEPS)
+        assert all(any(f"--seed {s} " in l[3] for s in block) for l in lines)
 
 
 # --- seed variance (scripts/optim/seed_variance.py) -----------------------------------------------

@@ -10,7 +10,7 @@ plan of the midway report.
 | Seed (done) | 18 Adam seeds, IOI on GPT-2 small and Qwen2.5-0.5B | `seed_variance.py` |
 | Optimizer | SGD, Adam ε=1e-8, Adam ε=1e-2, at their base lr; then Muon | `overlap.py compare` |
 | Learning rate | SGD {1, 3, 10}, Adam ε=1e-8 {0.01, 0.05, 0.2}, Muon {0.3, 1, 3} | `overlap.py compare` |
-| A larger model | Qwen2.5-7B with the recipe, 500 and 5000 steps | `seed_variance.py --model qwen2.5-7b` |
+| A larger model | Qwen2.5-7B with the recipe, 500 and 5000 steps, the same 20 seeds | `seed_variance.py --model qwen2.5-7b` |
 
 ## Conventions
 
@@ -69,9 +69,10 @@ logs/optim/          also a symlink: SGE task logs, <manifest>/line<NNN>.log per
 
 `node/adam8_lr0.05/s10000` to `s10009` are Yulu's Adam runs, made by
 `scripts/mib/launch/seeds_ioi.qsub`: symlinks into `results/opt/`, without snapshots (10008 and 10009
-are linked once they finish). `configs.EXTERNAL` keeps them out of the job lists, `make_manifest.py`
-refuses any other run that would write through a symlink, and the 7B model uses seeds 42–46 for the
-same reason.
+are linked once they finish). `configs.EXTERNAL` keeps them out of the job lists, and
+`make_manifest.py` refuses any other run that would write through a symlink into a directory that
+is not yours. Yulu's 500-step 7B runs do go through these links, into her own directories: files are
+named by model, so they sit beside the GPT-2 and Qwen2.5-0.5B files and replace nothing.
 
 ## Your own files: `local.env`
 
@@ -121,7 +122,7 @@ models and datasets offline from the team cache, so download new ones on a login
 | `lr --only sgd` | 120 | 60 / 60 | 35.5 h (17.8 h each) | done |
 | `optim` without SGD | 40 | 20 / 20 | 11.8 h | done |
 | `lr` without SGD and `optim` | 200 | 100 / 100 | 59.2 h | done; results in `reports/optim/lr/` |
-| `big` | 10 | 10 / 0 | about 8 h (from the 7B smoke run) | not submitted |
+| `big` | 40 | 20 / 20 | about 32 h, 16 h each (45 and 50 min per run, job 9152930) | Yulu's s10000 done at both lengths |
 
 Times are for an L40S: 12.5 min per GPT-2 run and 23 min per Qwen2.5-0.5B run, nearly all of it MIB
 evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
@@ -138,8 +139,8 @@ evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
    first answer: SGD at its base lr 3 against Adam, and whether lr 1 and 10 change it.
 3. **`optim`** and **`lr`**, for the other settings, then `overlap.py compare` again. Its last table
    asks whether an optimizer effect persists across learning rates.
-4. **`big`**, then, with `--seeds 42 43 44 45 46`, `seed_variance.py --model qwen2.5-7b` and the same
-   with `--steps 5000`. At one p, models have different k (36 of 361 nodes, 81 of 813), so compare
+4. **`big`**, then, with `--seeds $(seq 42 51) $(seq 10000 10009)`, `seed_variance.py --model
+   qwen2.5-7b` and the same with `--steps 5000`. At one p, models have different k (36 of 361 nodes, 81 of 813), so compare
    the `--ks` rows too. 7B is evaluated on 1000 prompts; its CPR is not comparable with the others'.
 
 ## Cluster: one GPU type, one run at a time

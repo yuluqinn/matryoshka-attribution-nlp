@@ -23,11 +23,12 @@ Phases (README.md has the plan):
              (GPT-2), the RERUNS that are theirs, and 20 steps of Qwen2.5-7B (its timing sets PACKING)
   optim      OPTIM_ARMS at their base lr, SEEDS, CELLS
   lr         every setting of the lr grids (Muon included), SEEDS, CELLS
-  big        the recipe on Qwen2.5-7B, BIG_SEEDS, for each of BIG_STEPS
+  big        the recipe on Qwen2.5-7B, BIG_SEEDS (your block of them), for each of BIG_STEPS
 """
 import argparse
 import glob
 import math
+import os
 import shlex
 import sys
 from collections import defaultdict
@@ -90,9 +91,10 @@ def jobs_for(phase, owner=None, only=None):
                 if model in models:
                     add(task, model, arm0, lr0, seed, out=C.rerun_dir(seed, tag))
         task, model = C.BIG_CELL
-        add(task, model, arm0, lr0, C.BIG_SEEDS[0], steps=20,
-            extra=["--eval-examples", "50", "--batch-size", C.BIG_EVAL_BATCH],
-            out=C.RESULTS / "smoke" / f"tiny_{model}" / f"s{C.BIG_SEEDS[0]}")
+        for block in C.SEED_BLOCKS.values():
+            add(task, model, arm0, lr0, block[0], steps=20,
+                extra=["--eval-examples", "50", "--batch-size", C.BIG_EVAL_BATCH],
+                out=C.RESULTS / "smoke" / f"tiny_{model}" / f"s{block[0]}")
     elif phase in ("optim", "lr"):
         todo = [(arm, C.base_lr(arm)) for arm in C.OPTIM_ARMS] if phase == "optim" else C.settings()
         for arm, lr in todo:
@@ -118,10 +120,13 @@ def is_done(done_glob):
 
 
 def foreign(line):
-    """The symlink a line's run would write through, or None. A teammate's runs are linked into
-    node/ (configs.EXTERNAL), so an unfinished line there would put files in their directory."""
+    """The symlink a line's run would write through into someone else's directory, or None. A
+    teammate's runs are linked into node/ (configs.EXTERNAL), so an unfinished line there would put
+    files in their directory. A link to your own directory is yours to write through."""
     out = Path(line[2]).parent
-    return out if out.is_symlink() and not is_done(line[2]) else None
+    if not out.is_symlink() or is_done(line[2]):
+        return None
+    return None if out.exists() and out.stat().st_uid == os.getuid() else out
 
 
 def main():

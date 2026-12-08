@@ -3,7 +3,7 @@
     python scripts/optim/seed_variance.py                      # the pilot on IOI / GPT-2, PILOT_SEEDS
     python scripts/optim/seed_variance.py --model qwen2.5
     python scripts/optim/seed_variance.py --arm sgd --lr 3 --seeds $(seq 42 51) $(seq 10000 10009)
-    python scripts/optim/seed_variance.py --model qwen2.5-7b --seeds 42 43 44 45 46 --steps 5000
+    python scripts/optim/seed_variance.py --model qwen2.5-7b --seeds $(seq 42 51) $(seq 10000 10009) --steps 5000
 
 One setting, one cell, many seeds. Circuits include the input node, as MIB evaluates them;
 --exclude-input drops it and writes to files ending in _noinput. A seed changes the order of training examples
