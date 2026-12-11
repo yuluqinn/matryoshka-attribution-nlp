@@ -11,6 +11,7 @@ plan of the midway report.
 | Optimizer | SGD, Adam ε=1e-8, Adam ε=1e-2, at their base lr; then Muon | `overlap.py compare` |
 | Learning rate | SGD {1, 3, 10}, Adam ε=1e-8 {0.01, 0.05, 0.2}, Muon {0.3, 1, 3} | `overlap.py compare` |
 | A larger model | Qwen2.5-7B with the recipe, 500 and 5000 steps, the same 20 seeds | `seed_variance.py --model qwen2.5-7b` |
+| Optimizer and learning rate on the larger model | the 9 other settings on Qwen2.5-7B, 500 steps, the same 20 seeds | `overlap.py compare`, which does not read the 7B cell yet |
 
 ## Conventions
 
@@ -123,6 +124,7 @@ models and datasets offline from the team cache, so download new ones on a login
 | `optim` without SGD | 40 | 20 / 20 | 11.8 h | done |
 | `lr` without SGD and `optim` | 200 | 100 / 100 | 59.2 h | done; results in `reports/optim/lr/` |
 | `big` | 40 | 20 / 20 | about 32 h, 16 h each (45 and 50 min per run, jobs 9152930, 9197286) | done; results in `reports/optim/big/` |
+| `biglr` | 180 | 90 / 90 | about 135 h, 68 h each (45 min per run) | started 2026-12-11 |
 
 Times are for an L40S: 12.5 min per GPT-2 run and 23 min per Qwen2.5-0.5B run, nearly all of it MIB
 evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
@@ -133,8 +135,8 @@ evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
          launcher) and for `rerun_adam8_cu126` s42 (GPT-2's Adam runs 42–51 ran on cu130 torch, new
          runs use cu126). If one isn't exact, that block of Adam runs has to be rerun here;
    - [x] Qwen2.5-7B loads and evaluates (job 9018571, evaluation batch 4; the default batch ran out
-         of GPU memory). `PACKING` holds what it needs: 12 cores x 8 GB, 2 h. The weights are in the
-         team cache.
+         of GPU memory). `PACKING` holds what it needs: 2 h and at least 12 cores x 8 GB (it asks
+         for 16, see `biglr`). The weights are in the team cache.
 2. **`lr --only sgd`**, then `summarize.py` and `overlap.py compare --arms sgd adam8`. This is the
    first answer: SGD at its base lr 3 against Adam, and whether lr 1 and 10 change it.
 3. **`optim`** and **`lr`**, for the other settings, then `overlap.py compare` again. Its last table
@@ -142,6 +144,13 @@ evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
 4. **`big`**, then, with `--seeds $(seq 42 51) $(seq 10000 10009)`, `seed_variance.py --model
    qwen2.5-7b` and the same with `--steps 5000`. At one p, models have different k (36 of 361 nodes, 81 of 813), so compare
    the `--ks` rows too. 7B is evaluated on 1000 prompts; its CPR is not comparable with the others'.
+5. **`biglr`**, the optimizer and learning-rate comparison on Qwen2.5-7B: every setting of `lr`
+   except Adam at lr 0.05, which `big` made. Generate it with `--tc 5`. Both `big` arrays ran one
+   task at a time, 16 h for 20 runs each: a 12-core job fits no `*-pub` queue (they have `omp16`,
+   not `omp12`), and the shared `l40s` queue gives one user 16 slots. 7B jobs now ask for 16 cores,
+   so one runs in `l40s` and up to four more in the `*-pub` queues that have L40S cards and are
+   open (`qconf -sq cds-gpu-pub | grep h_rt`: 12:00:00 is open, 00:01:00 is closed). The list
+   goes seed by seed, so a part of it is still whole seeds of every setting.
 
 ## Cluster: one GPU type, one run at a time
 

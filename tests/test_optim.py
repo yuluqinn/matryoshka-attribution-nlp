@@ -317,6 +317,7 @@ def test_phase_sizes():
     assert _n("optim") == {"gpt2": 50, "qwen2.5": 50}        # SGD 20, Adam 1e-2 20, Adam 1e-8 10 of 20
     assert _n("lr") == {"gpt2": 190, "qwen2.5": 190}         # 10 settings x 20 seeds, less Yulu's Adam runs
     assert _n("big") == {"qwen2.5-7b": 40}                  # 20 seeds x 500 and 5000 steps
+    assert _n("biglr") == {"qwen2.5-7b": 180}               # the 9 other settings x 20 seeds
 
 
 def test_each_person_gets_their_own_block():
@@ -358,6 +359,13 @@ def test_commands_carry_the_setting():
     big = [l[3] for l in MM.jobs_for("big")["qwen2.5-7b"]]
     assert sum("--steps 5000" in c and "adam8_lr0.05_steps5000/s" in c for c in big) == 20
     assert all("--eval-examples 1000 --batch-size 4" in c for c in big)
+    biglr = MM.jobs_for("biglr", "yuluqin")["qwen2.5-7b"]
+    assert len(biglr) == 90 and all("--steps 500 " in l[3] and "--eval-examples 1000 --batch-size 4" in l[3] for l in biglr)
+    assert {l[2].split("/")[-3] for l in biglr} == {C.setting_name(*s) for s in C.settings()} - {"adam8_lr0.05"}
+    assert all(l[2].endswith("/ioi_qwen2.5-7b_validation.pkl") for l in biglr)
+    first = biglr[:9]                                        # one whole seed, every optimizer early
+    assert all("--seed 10000 " in l[3] for l in first) and len({l[2] for l in first}) == 9
+    assert [l[3].split("--optimizer ")[1].split()[0] for l in first[:4]] == ["sgd", "adam", "adam", "muon"]
     (tiny,) = MM.jobs_for("smoke", "yuluqin")["qwen2.5-7b"]
     assert "--steps 20" in tiny[3] and "--eval-examples 50 --batch-size 4" in tiny[3]
     assert all("--eval-examples" not in l[3] for l in MM.jobs_for("lr")["gpt2"])
@@ -436,9 +444,11 @@ def test_every_job_asks_for_cores_and_7b_fits_an_l40s_node(tmp_path):
     big = C.PACKING["qwen2.5-7b"]["qsub"].split()
     cores, mem = int(big[big.index("omp") + 1]), big[big.index("-l") + 1]
     assert mem == "mem_per_core=8G" and cores * 8 >= 95     # 95 GB measured; nodes give <= 8G a core
-    r = _make_manifest(tmp_path, "yuqitu", "big")
+    assert cores == 16                                       # the *-pub queues have omp16, not omp12; l40s allows 16 slots
+    r = _make_manifest(tmp_path, "yuqitu", "biglr", "--tc", "5")
     assert r.returncode == 0, r.stderr
-    assert "-pe omp 12 -l mem_per_core=8G" in r.stdout and "h_rt=02:00:00" in r.stdout
+    assert "-t 1-90 -tc 5 " in r.stdout
+    assert "-pe omp 16 -l mem_per_core=8G" in r.stdout and "h_rt=02:00:00" in r.stdout
 
 
 def test_failed_runs_are_the_ones_without_the_input_node():

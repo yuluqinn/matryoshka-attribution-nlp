@@ -24,6 +24,7 @@ Phases (README.md has the plan):
   optim      OPTIM_ARMS at their base lr, SEEDS, CELLS
   lr         every setting of the lr grids (Muon included), SEEDS, CELLS
   big        the recipe on Qwen2.5-7B, BIG_SEEDS (your block of them), for each of BIG_STEPS
+  biglr      every other setting of the lr grids on Qwen2.5-7B, 500 steps, BIG_SEEDS (your block)
 """
 import argparse
 import glob
@@ -37,7 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import configs as C  # noqa: E402
 
-PHASES = ["pilot", "smoke", "optim", "lr", "big"]
+PHASES = ["pilot", "smoke", "optim", "lr", "big", "biglr"]
 
 
 def q(xs):
@@ -74,6 +75,7 @@ def jobs_for(phase, owner=None, only=None):
             J.append(job(*args, **kw))
 
     arm0, lr0 = C.PILOT_ARM, C.base_lr(C.PILOT_ARM)
+    big_extra = ["--eval-examples", C.BIG_EVAL_EXAMPLES, "--batch-size", C.BIG_EVAL_BATCH]
     if phase == "pilot":
         for task, model in C.CELLS:
             for seed in C.PILOT_SEEDS:
@@ -106,8 +108,16 @@ def jobs_for(phase, owner=None, only=None):
         task, model = C.BIG_CELL
         for steps in C.BIG_STEPS:
             for seed in C.BIG_SEEDS:
-                add(task, model, arm0, lr0, seed, steps=steps,
-                    extra=["--eval-examples", C.BIG_EVAL_EXAMPLES, "--batch-size", C.BIG_EVAL_BATCH])
+                add(task, model, arm0, lr0, seed, steps=steps, extra=big_extra)
+    elif phase == "biglr":
+        # Seeds outermost and each arm's smallest lr first: an array that is cut short still holds
+        # whole seeds, and its first tasks try every optimizer. `big` made Adam at its base lr.
+        task, model = C.BIG_CELL
+        todo = sorted((s for s in C.settings() if s != (arm0, lr0)),
+                      key=lambda s: C.ARMS[s[0]]["lrs"].index(s[1]))
+        for seed in C.BIG_SEEDS:
+            for arm, lr in todo:
+                add(task, model, arm, lr, seed, extra=big_extra)
     by_model = defaultdict(list)
     for model, line in J:
         if line not in by_model[model]:

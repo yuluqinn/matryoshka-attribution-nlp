@@ -141,11 +141,17 @@ GPU_TYPE = "L40S"
 # 45 min for 500 steps and 50 min for 5000, 37.8 GB of GPU memory at the peak.
 #
 # `qsub` holds extra qsub flags. Cores raise a job's priority on SCC: in the 2026-11-29 queue a
-# 1-core job sat behind every multi-core job for a day, so every job asks for 4. 7B needs 12 cores
-# for 96 GB, because an L40S node has about 7.8 GB per core and mem_per_core cannot go above 8G.
+# 1-core job sat behind every multi-core job for a day, so every job asks for 4. 7B holds 90 GB of
+# host memory (ru_maxrss of job 9164179), and an L40S node has 8 GB per core (mem_per_core cannot
+# go above 8G), so it needs at least 12 cores. It asks for 16, to run more than one at a time:
+#   - with 12 cores both `big` arrays ran one task at a time. The 12 h *-pub queues have no 12-core
+#     environment (their pe_list has omp8 and omp16, not omp12), so every task went to the shared
+#     `l40s` queue, where one user gets 16 slots (`qconf -srqs shared_gpu_queue_limits_2`);
+#   - 16 cores still fit that limit (one task at a time there) and can also start in a *-pub queue
+#     with L40S cards, where the limit is 4 GPUs per user (`pub_gpu_queue_limits`).
 PACKING = {"gpt2":       {"pack": 4, "h_rt": "02:00:00", "qsub": "-pe omp 4"},
            "qwen2.5":    {"pack": 2, "h_rt": "02:00:00", "qsub": "-pe omp 4"},
-           "qwen2.5-7b": {"pack": 1, "h_rt": "02:00:00", "qsub": "-pe omp 12 -l mem_per_core=8G"}}
+           "qwen2.5-7b": {"pack": 1, "h_rt": "02:00:00", "qsub": "-pe omp 16 -l mem_per_core=8G"}}
 
 
 def fmt(x):
