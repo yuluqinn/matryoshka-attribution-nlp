@@ -33,7 +33,7 @@ git history before `ee1c39e`. `scripts/optim/README.md` is the manual for the cu
 | `pilot` | 18 Adam seeds | – | done (`reports/optim/pilot/`) |
 | `smoke` | first GPU runs of SGD, Muon 1 x N and Qwen2.5-7B; reruns of existing Adam runs | 8 | done; every rerun exact |
 | `optim`, `lr` | SGD {1, 3, 10}, Adam ε=1e-8 {0.01, 0.05, 0.2}, Adam ε=1e-2 {0.05}, Muon {0.3, 1, 3} | 400 | **done; results in `reports/optim/lr/`** |
-| `big` | Qwen2.5-7B with the recipe, 500 and 5000 steps, the same 20 seeds (each of us our own 10) | 40 | Yulu's s10000 done at 500 and 5000 steps (job 9152930); about 16 GPU-h each |
+| `big` | Qwen2.5-7B with the recipe, 500 and 5000 steps, the same 20 seeds (each of us our own 10) | 40 | **done; results in `reports/optim/big/`** |
 
 `make_manifest.py <phase> --status` shows what is done in the shared results, for both of us.
 

@@ -122,7 +122,7 @@ models and datasets offline from the team cache, so download new ones on a login
 | `lr --only sgd` | 120 | 60 / 60 | 35.5 h (17.8 h each) | done |
 | `optim` without SGD | 40 | 20 / 20 | 11.8 h | done |
 | `lr` without SGD and `optim` | 200 | 100 / 100 | 59.2 h | done; results in `reports/optim/lr/` |
-| `big` | 40 | 20 / 20 | about 32 h, 16 h each (45 and 50 min per run, job 9152930) | Yulu's s10000 done at both lengths |
+| `big` | 40 | 20 / 20 | about 32 h, 16 h each (45 and 50 min per run, jobs 9152930, 9197286) | done; results in `reports/optim/big/` |
 
 Times are for an L40S: 12.5 min per GPT-2 run and 23 min per Qwen2.5-0.5B run, nearly all of it MIB
 evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
