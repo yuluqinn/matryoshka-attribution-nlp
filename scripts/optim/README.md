@@ -154,6 +154,13 @@ evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
    and `cuigpu-pub` had `h_rt` 00:01:00, and only `czcb-buyin-pub` (one node, 2 cards) took tasks,
    so 3 ran at a time (job 9217349). At one at a time, a seed of the 9 settings takes about 7.5 h.
    The list goes seed by seed, so a part of it is still whole seeds of every setting.
+   A run on a `czcb-buyin-pub` node with 16 cores gave bit-identical scores and evaluation to the
+   12-core `l40s` run of 2026-11-30 (`smoke/tiny_qwen2.5-7b_pub16` against `smoke/tiny_qwen2.5-7b`).
+   One of the first 14 tasks died in 45 s with `FileExistsError` on the dataset cache's lock file
+   (line 50, SGD lr 3, seed 47): several tasks had started in the same second. `array.qsub` now
+   tries that error again, but an array submitted before the fix runs the old copy of the script,
+   so when it ends, run `make_manifest.py biglr --status`, and if runs are missing, generate and
+   submit again: finished lines are skipped.
 
 ## Cluster: one GPU type, one run at a time
 

@@ -11,7 +11,8 @@
 # (PACK=1, the default, is one run per task). Runs never share a GPU: SCC GPUs are
 # Exclusive_Process, so a second process on the same GPU fails at once (configs.PACKING records
 # the measurements). Lines whose done-glob already matches are skipped, so resubmitting the
-# whole array only reruns missing or failed lines. A failing line does not stop the later ones;
+# whole array only reruns missing or failed lines. A line that dies on the dataset cache's lock
+# file is tried up to three times. A failing line does not stop the later ones;
 # the task exits non-zero if any line failed.
 #
 # LOGS (under $LOGROOT, from MATTR_OPTIM_LOGS in your local.env, default logs/optim/$USER in the team
@@ -93,8 +94,20 @@ run_line() {   # $1 = manifest line number; returns the run's exit code
   log=$(printf "%s/line%03d.log" "$LOGDIR" "$n")
   t0=$(date +%s)
   echo "[start] line $n -> $log"
-  ( cd "$cwd" && echo "$cmd" && eval "$cmd" ) > "$log" 2>&1
-  rc=$?
+  # Tasks that start in the same second can still collide on the dataset cache's lock file, offline
+  # or not: the loser dies before it trains (1 of the first 14 biglr starts, 2026-12-11). Only that
+  # error is tried again, after a pause of a different length in each task; the failed attempt's
+  # output stays in <log>.try<N>.
+  local try=1
+  while :; do
+    ( cd "$cwd" && echo "$cmd" && eval "$cmd" ) > "$log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ] || [ "$try" -ge 3 ] || ! grep -qE "FileExistsError|Stale file handle" "$log"; then break; fi
+    echo "[retry] line $n rc=$rc after $(( $(date +%s) - t0 ))s: cache lock collision, attempt $try of 3"
+    mv "$log" "$log.try$try"
+    try=$(( try + 1 ))
+    sleep $(( 10 + RANDOM % 50 ))
+  done
   if [ "$rc" -eq 0 ]; then
     # One row per run in results/optim/circuits.csv. Pass the file, not its directory: other
     # models' runs share the directory, and re-recording them would stamp this job's host on them.
