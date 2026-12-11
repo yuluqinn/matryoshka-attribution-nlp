@@ -148,9 +148,12 @@ evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
    except Adam at lr 0.05, which `big` made. Generate it with `--tc 5`. Both `big` arrays ran one
    task at a time, 16 h for 20 runs each: a 12-core job fits no `*-pub` queue (they have `omp16`,
    not `omp12`), and the shared `l40s` queue gives one user 16 slots. 7B jobs now ask for 16 cores,
-   so one runs in `l40s` and up to four more in the `*-pub` queues that have L40S cards and are
-   open (`qconf -sq cds-gpu-pub | grep h_rt`: 12:00:00 is open, 00:01:00 is closed). The list
-   goes seed by seed, so a part of it is still whole seeds of every setting.
+   so one runs in `l40s` and up to four more in a `*-pub` queue that has L40S cards, when one is
+   open. Do not count on it: on 2026-12-11 `cds-gpu-pub` was disabled on every node (state `d` in
+   `qstat -f -q cds-gpu-pub`, though `qgpus -v` showed its cards as free), `ece-pub`, `csgpu-pub`
+   and `cuigpu-pub` had `h_rt` 00:01:00, and only `czcb-buyin-pub` (one node, 2 cards) took tasks,
+   so 3 ran at a time (job 9217349). At one at a time, a seed of the 9 settings takes about 7.5 h.
+   The list goes seed by seed, so a part of it is still whole seeds of every setting.
 
 ## Cluster: one GPU type, one run at a time
 

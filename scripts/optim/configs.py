@@ -148,7 +148,8 @@ GPU_TYPE = "L40S"
 #     environment (their pe_list has omp8 and omp16, not omp12), so every task went to the shared
 #     `l40s` queue, where one user gets 16 slots (`qconf -srqs shared_gpu_queue_limits_2`);
 #   - 16 cores still fit that limit (one task at a time there) and can also start in a *-pub queue
-#     with L40S cards, where the limit is 4 GPUs per user (`pub_gpu_queue_limits`).
+#     with L40S cards, where the limit is 4 GPUs per user (`pub_gpu_queue_limits`), when one is
+#     open. On 2026-12-11 one node with 2 cards was (scripts/optim/README.md, `biglr`).
 PACKING = {"gpt2":       {"pack": 4, "h_rt": "02:00:00", "qsub": "-pe omp 4"},
            "qwen2.5":    {"pack": 2, "h_rt": "02:00:00", "qsub": "-pe omp 4"},
            "qwen2.5-7b": {"pack": 1, "h_rt": "02:00:00", "qsub": "-pe omp 16 -l mem_per_core=8G"}}
