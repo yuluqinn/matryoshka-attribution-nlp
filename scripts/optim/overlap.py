@@ -1,6 +1,7 @@
 """Do different optimizers, or learning rates, select the same circuit? CPU only.
 
     python scripts/optim/overlap.py compare [--pcts 0.1 0.2] [--arms sgd adam8] [--exclude-input]
+    python scripts/optim/overlap.py compare --models qwen2.5-7b # the biglr runs; files end in _qwen2.5-7b
     python scripts/optim/overlap.py rerun                       # is the same seed, run twice, exact?
 
 Circuits follow MIB's rule exactly: the top int(pct * n_scored) nodes by signed score
@@ -209,6 +210,22 @@ def suffix(exclude_input, only="all"):
     return ("_noinput" if exclude_input else "") + ("" if only == "all" else f"_{only}")
 
 
+ALL_CELLS = [*C.CELLS, C.BIG_CELL]
+DEFAULT_MODELS = [m for _, m in C.CELLS]
+
+
+def cells_of(models):
+    """The (task, model) cells of these models, in configs order."""
+    return [c for c in ALL_CELLS if c[1] in models]
+
+
+def model_tag(models):
+    """File-name part for a choice of models: empty for the default two, so their files keep their
+    names; otherwise the models, so Qwen2.5-7B's table never replaces theirs."""
+    ms = [m for _, m in cells_of(models)]
+    return "" if ms == DEFAULT_MODELS else "_" + "+".join(ms)
+
+
 def node_runs(dir_of_seed, task, model, seeds=None):
     """[(seed, scores, perf)] for every seed whose importances.json exists."""
     out = []
@@ -312,7 +329,7 @@ def compare_cell(runs, a, task, model, nfail=None):
 
 def run_compare(a):
     rows = []
-    for task, model in C.CELLS:
+    for task, model in cells_of(a.models):
         runs, nfail = {}, {}
         for arm, lr in C.settings(a.arms):
             found = node_runs(lambda s: C.node_dir(arm, lr, s), task, model, a.seeds)
@@ -333,11 +350,11 @@ def run_compare(a):
           f"{'left out' if a.drop_failed else 'kept'}")
     for kind, title in (("optimizer", "Optimizers at their base lr"), ("lr", "Learning rates within one optimizer")):
         print(f"\n=== {title} ===")
-        print(f"{'cell':14s}{'a':14s}{'b':14s}{'size':>5s}{'k':>4s}{'W_a':>7s}{'W_b':>7s}{'cross':>7s}{'rand':>7s}"
+        print(f"{'cell':16s}{'a':14s}{'b':14s}{'size':>5s}{'k':>4s}{'W_a':>7s}{'W_b':>7s}{'cross':>7s}{'rand':>7s}"
               f"{'gap':>8s}{'CI':>18s}{'swapped':>9s}{'CPR a':>8s}{'CPR b':>7s}  result")
         for r in rows:
             if r["kind"] == kind and (r["primary"] or not set(a.pcts) & set(C.PRIMARY_PCTS)):
-                print(f"{r['task'] + '/' + r['model']:14s}{r['a']:14s}{r['b']:14s}{r['pct']:5.0%}{r['k']:4d}"
+                print(f"{r['task'] + '/' + r['model']:16s}{r['a']:14s}{r['b']:14s}{r['pct']:5.0%}{r['k']:4d}"
                       f"{f3(r['within_a'])} {f3(r['within_b'])} {f3(r['cross'])} {f3(r['random'])}  {f3(r['gap'])}"
                       f"  [{f3(r['gap_lo'])},{f3(r['gap_hi'])}]{r['extra_swapped']:9.1f}"
                       f"  {f3(r['cpr_a'])} {f3(r['cpr_b'])}  {r['result']}")
@@ -349,9 +366,9 @@ def run_compare(a):
             groups.setdefault((r["task"], r["model"], arm_of[r["a"]], arm_of[r["b"]], r["pct"]), []).append(r)
     for (t, m, x, y, pct), rs in groups.items():
         gaps = sorted(r["gap"] for r in rs)
-        print(f"{t + '/' + m:14s}{x + ' - ' + y:16s}{pct:5.0%}  changed in {sum(r['result'] == 'changed' for r in rs)} of "
+        print(f"{t + '/' + m:16s}{x + ' - ' + y:16s}{pct:5.0%}  changed in {sum(r['result'] == 'changed' for r in rs)} of "
               f"{len(rs)} lr combinations; gap {f3(gaps[0])} to {f3(gaps[-1])}")
-    write_csv(rows, f"compare{suffix(a.exclude_input, a.only)}{'_nofail' if a.drop_failed else ''}.csv")
+    write_csv(rows, f"compare{model_tag(a.models)}{suffix(a.exclude_input, a.only)}{'_nofail' if a.drop_failed else ''}.csv")
 
 
 def run_rerun(a):
@@ -375,6 +392,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mode", choices=["compare", "rerun"])
     ap.add_argument("--arms", nargs="+", default=list(C.ARMS), choices=list(C.ARMS))
+    ap.add_argument("--models", nargs="+", default=DEFAULT_MODELS, choices=[m for _, m in ALL_CELLS],
+                    help="compare: the cells to read. qwen2.5-7b is the biglr runs (500 steps, CPR from "
+                         "BIG_EVAL_EXAMPLES prompts); its files end in _qwen2.5-7b")
     ap.add_argument("--seeds", nargs="+", type=int, default=list(C.SEEDS))
     ap.add_argument("--pcts", nargs="+", type=float, default=list(C.COMPARE_PCTS))
     ap.add_argument("--exclude-input", action="store_true",

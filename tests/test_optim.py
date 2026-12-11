@@ -276,6 +276,17 @@ def test_pair_kind():
     assert OV.pair_kind(("sgd", 1.0), ("adam8", 0.05)) == "mixed"
 
 
+def test_compare_keeps_the_7b_table_apart_from_the_small_models():
+    """compare reads the two small models by default and writes compare.csv; Qwen2.5-7B is asked for
+    by name and gets its own file."""
+    assert OV.cells_of(OV.DEFAULT_MODELS) == C.CELLS
+    assert OV.cells_of(["qwen2.5-7b"]) == [C.BIG_CELL]
+    assert OV.model_tag(["gpt2", "qwen2.5"]) == OV.model_tag(["qwen2.5", "gpt2"]) == ""
+    assert OV.model_tag(["qwen2.5-7b"]) == "_qwen2.5-7b"
+    assert OV.model_tag(["qwen2.5"]) == "_qwen2.5"               # a part of the default is not the default
+    assert OV.model_tag(["qwen2.5-7b", "gpt2"]) == "_gpt2+qwen2.5-7b"
+
+
 def test_compare_finds_a_swapped_component_and_not_a_reseeding():
     """Two arms that differ only by seed are `not detected`; one that systematically drops a core
     component is `changed`, by about that one component."""

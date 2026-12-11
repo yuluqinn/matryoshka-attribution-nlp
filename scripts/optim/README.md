@@ -11,7 +11,7 @@ plan of the midway report.
 | Optimizer | SGD, Adam ε=1e-8, Adam ε=1e-2, at their base lr; then Muon | `overlap.py compare` |
 | Learning rate | SGD {1, 3, 10}, Adam ε=1e-8 {0.01, 0.05, 0.2}, Muon {0.3, 1, 3} | `overlap.py compare` |
 | A larger model | Qwen2.5-7B with the recipe, 500 and 5000 steps, the same 20 seeds | `seed_variance.py --model qwen2.5-7b` |
-| Optimizer and learning rate on the larger model | the 9 other settings on Qwen2.5-7B, 500 steps, the same 20 seeds | `overlap.py compare`, which does not read the 7B cell yet |
+| Optimizer and learning rate on the larger model | the 9 other settings on Qwen2.5-7B, 500 steps, the same 20 seeds | `overlap.py compare --models qwen2.5-7b` (writes `compare_qwen2.5-7b*.csv`) |
 
 ## Conventions
 
