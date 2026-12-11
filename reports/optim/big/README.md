@@ -62,8 +62,16 @@ Read with care:
 - **One setting, one task.** Adam at lr 0.05 on IOI only; the optimizer comparison was not run at 7B.
 - **A "changed" is small.** At 10% the 500-vs-5000 gap beyond seed noise is 1.6 of 81 components.
 - **Matched k crosses models** with 157, 361 and 813 nodes; k = 15 is 10% of GPT-2 but 1.8% of 7B.
+- **Faithfulness and CPR are coarse.** Different circuits often get exactly the same value: seed
+  10000's 500- and 5000-step circuits share Jaccard 0.82, 0.77 and 0.63 at 5, 20 and 50%, and their
+  faithfulness there is identical to the last digit (`perf.csv`). This fits the model running in
+  bfloat16, with the evaluation's means taken in that precision; Qwen2.5-0.5B's values show the
+  same steps. So small differences in Table 1 are within rounding. Rankings and overlap are not
+  affected.
 
 ### Table 1. Performance (20 seeds, mean ± sd, first 1000 validation prompts)
+
+Per run: `perf.csv`, the 40 runs in `summarize.py`'s columns (accuracy included).
 
 | | 500 steps | 5000 steps |
 |---|---|---|
