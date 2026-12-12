@@ -124,7 +124,7 @@ models and datasets offline from the team cache, so download new ones on a login
 | `optim` without SGD | 40 | 20 / 20 | 11.8 h | done |
 | `lr` without SGD and `optim` | 200 | 100 / 100 | 59.2 h | done; results in `reports/optim/lr/` |
 | `big` | 40 | 20 / 20 | about 32 h, 16 h each (45 and 50 min per run, jobs 9152930, 9197286) | done; results in `reports/optim/big/` |
-| `biglr` | 180 | 90 / 90 | about 135 h, 68 h each (45 min per run) | started 2026-12-11 |
+| `biglr` | 180 | 90 / 90 | about 135 h, 68 h each (45 min per run) | started 2026-12-11; Yuqi's 90 done, partial results in `reports/optim/biglr/` |
 
 Times are for an L40S: 12.5 min per GPT-2 run and 23 min per Qwen2.5-0.5B run, nearly all of it MIB
 evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
