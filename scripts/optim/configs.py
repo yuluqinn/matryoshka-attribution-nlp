@@ -86,7 +86,7 @@ COMPARE_KS = (15, 36, 72)             # absolute sizes, to compare models with d
 SNAPSHOT_EVERY = 50
 STEPS = 500
 
-# wandb, following collaborate.md: each person's project and entity come from their own
+# wandb: each person's project and entity come from their own
 # local.env (WANDB_PROJECT, WANDB_ENTITY). These words go into each manifest command unquoted, so
 # the job's shell expands them after env.sh has loaded local.env. The run directory stays the
 # record of results; wandb is for watching runs and browsing them.

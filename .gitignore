@@ -9,7 +9,7 @@ deps/MIB-circuit-track/
 deps/arithmetic-wild/
 # per-group uv environments (pyproject.toml [dependency-groups]: lm -> .venv, vit -> .venv-vit, tl2 -> .venv-tl2)
 .venv*/
-# results and logs are symlinks into /projectnb/cs599b1/projects/mattr-optim (collaborate.md);
+# results and logs are symlinks into /projectnb/cs599b1/projects/mattr-optim;
 # no trailing slash so the symlinks themselves are ignored, not only real directories
 results
 logs
@@ -25,8 +25,10 @@ wandb/
 # scripts/vw/vw_data.py regenerates these (tok4096.json, train.bin, val.bin, meta.json)
 data/vw/
 CLAUDE.md
-# personal AI-assistant instructions (collaborate.md -> AI coding assistants); each teammate keeps their own
+# personal AI-assistant instructions; each teammate keeps their own
 agent.md
+# team notes for working together on BU's SCC; kept local, not published
+collaborate.md
 # per-person settings (wandb project/entity, HF_TOKEN); template in local.env.example
 local.env
 # final report and poster drafts: kept locally, not in the repo
