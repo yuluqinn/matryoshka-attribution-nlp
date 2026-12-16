@@ -2,12 +2,13 @@
 
 Course project (Yulu Qin, Yuqi Tu). With the model and task fixed, **how much do the top-k
 components that MAttr selects depend on the seed, the optimizer and the learning rate?** This
-directory holds the run definitions, the SGE launcher and the analysis. It follows the project
-plan of the midway report.
+directory holds the run definitions, the SGE launcher and the analysis. All runs are done; the
+results are in `reports/optim/`, and the [top-level README](../../README.md) summarizes the findings
+and shows how to reproduce them without SGE.
 
 | Question | Runs | Analysis |
 |---|---|---|
-| Seed (done) | 18 Adam seeds, IOI on GPT-2 small and Qwen2.5-0.5B | `seed_variance.py` |
+| Seed | 20 Adam seeds (18 in the pilot), IOI on GPT-2 small and Qwen2.5-0.5B | `seed_variance.py` |
 | Optimizer | SGD, Adam ε=1e-8, Adam ε=1e-2, at their base lr; then Muon | `overlap.py compare` |
 | Learning rate | SGD {1, 3, 10}, Adam ε=1e-8 {0.01, 0.05, 0.2}, Muon {0.3, 1, 3} | `overlap.py compare` |
 | A larger model | Qwen2.5-7B with the recipe, 500 and 5000 steps, the same 20 seeds | `seed_variance.py --model qwen2.5-7b` |
@@ -60,7 +61,7 @@ version with SGD elsewhere.
 | `tests/test_optim.py` | CPU tests for all of the above |
 
 ```
-results/optim/       results is a symlink into the team directory (collaborate.md), so both clones share it
+results/optim/       results is a symlink into the team directory, so both clones share it
   circuits.csv                     ONE ROW PER RUN: config, performance and the component set at every
                                    k (k01..k50, `;`-joined, rank order) plus the full ranking
   node/<arm>_lr<lr>[_steps<n>]/s<seed>/    eval_mib outputs + <task>_<model>_snapshots.pt
@@ -117,14 +118,14 @@ Jobs go to project `cs599b1` (`array.qsub`). Another project you belong to can o
 for 4 cores (`PACKING`), because on SCC a 1-core job waits behind every multi-core one. Tasks read
 models and datasets offline from the team cache, so download new ones on a login node first.
 
-| Phase | New runs | Yuqi / Yulu | GPU time of the new runs | State (2026-12-02) |
+| Phase | New runs | Yuqi / Yulu | GPU time of the new runs | State (2026-12-16) |
 |---|---|---|---|---|
 | `smoke` | 8 | 4 / 4 | about 1 h each | done |
 | `lr --only sgd` | 120 | 60 / 60 | 35.5 h (17.8 h each) | done |
 | `optim` without SGD | 40 | 20 / 20 | 11.8 h | done |
 | `lr` without SGD and `optim` | 200 | 100 / 100 | 59.2 h | done; results in `reports/optim/lr/` |
 | `big` | 40 | 20 / 20 | about 32 h, 16 h each (45 and 50 min per run, jobs 9152930, 9197286) | done; results in `reports/optim/big/` |
-| `biglr` | 180 | 90 / 90 | about 135 h, 68 h each (45 min per run) | started 2026-12-11 |
+| `biglr` | 180 | 90 / 90 | about 135 h, 68 h each (45 min per run) | done; results in `reports/optim/biglr/` |
 
 Times are for an L40S: 12.5 min per GPT-2 run and 23 min per Qwen2.5-0.5B run, nearly all of it MIB
 evaluation. The SGD and Muon runs of `smoke` are also `lr` runs.
